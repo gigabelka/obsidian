@@ -1,5 +1,20 @@
 # Архитектура
 
+Эта страница — про устройство сервера: два хоста, слои запроса, горячий путь данных и фоновые задания.
+Она помогает понять, «где это лежит» и «почему сделано так», ещё до чтения кода.
+Что означают сущности, описано отдельно, в [domain.md](domain.md).
+
+## Коротко для новичка
+
+- В решении семь проектов, зависимости между ними односторонние.
+- Хостов два: [AscLocal.WebApi](../AscLocal.WebApi) и [AscLocal.Sync.Server](../AscLocal.Sync.Server).
+- Вся бизнес-логика — в [AscLocal.Core](../AscLocal.Core). Хосты только собирают DI (контейнер зависимостей) и конвейер middleware (промежуточных обработчиков запроса).
+- Запрос идёт по цепочке «контроллер → сервис → EF» (Entity Framework, доступ к БД). Слоя репозиториев нет.
+- Бизнес-ошибка возвращается как результат `OneOf` («успех или ошибка»), а не как исключение.
+- Живые значения приборов лежат в singleton-кэшах (один объект на весь процесс), а не в БД.
+- Раз в секунду задания Quartz (планировщик фоновых задач) рассылают данные подписчикам `DesktopHub`.
+- Если UI клиента тормозит, сначала проверяйте кэш и Quartz, а не SQL.
+
 ## Два хоста, одна БД
 
 ```mermaid
@@ -24,16 +39,12 @@ graph TD
     SYNC -->|"тот же ApplicationDbContext"| DB
 ```
 
-- **[AscLocal.WebApi](../AscLocal.WebApi)** — основной хост: REST API для desktop-клиентов,
-  SignalR для клиентов и для опросника полевых приборов, задания Quartz, кэши.
-- **[AscLocal.Sync.Server](../AscLocal.Sync.Server)** — отдельный, намного меньший хост,
-  принимающий батчи сущностей от локальных установок Datavizor и пишущий их через *тот же*
-  `ApplicationDbContext` из `AscLocal.Core`.
+- **[AscLocal.WebApi](../AscLocal.WebApi)** — основной хост. Он отдаёт REST API desktop-клиентам, держит SignalR (постоянное соединение с клиентом в реальном времени) для клиентов и для опросника полевых приборов, запускает задания Quartz и кэши.
+- **[AscLocal.Sync.Server](../AscLocal.Sync.Server)** — отдельный, намного меньший хост. Он принимает батчи сущностей от локальных установок Datavizor и пишет их через *тот же* `ApplicationDbContext` из `AscLocal.Core`.
 
-Оба хоста тонкие: они собирают DI и конвейер middleware. Всё поведение живёт в
-[AscLocal.Core](../AscLocal.Core) — 401 исходный файл против 43 в WebApi и 14 в Sync.Server.
-Когда вы добавляете функциональность, ответ по умолчанию на вопрос «в какой проект?» —
-`AscLocal.Core`.
+Оба хоста тонкие: они собирают DI и конвейер middleware. Всё поведение живёт в [AscLocal.Core](../AscLocal.Core) — 401 исходный файл против 43 в WebApi и 14 в Sync.Server.
+
+> **Зачем это знать.** Когда вы добавляете функциональность, ответ по умолчанию на вопрос «в какой проект?» — `AscLocal.Core`.
 
 Всего проектов семь, и зависимости между ними односторонние:
 
@@ -63,11 +74,11 @@ graph BT
     style SRV fill:#cfe2ff,stroke:#1f4e99
 ```
 
-Стрелка читается как «зависит от». Обратите внимание: `Configuration.Shared` и `Sync.Shared` не зависят
-ни от чего — они нарочно сделаны листьями, чтобы их можно было переиспользовать по обе стороны
-соединения.
+Стрелка читается как «зависит от».
 
-Одно развёртывание может играть три роли, определяемые конфигурацией, а не кодом:
+> **Простыми словами.** `Configuration.Shared` и `Sync.Shared` не зависят ни от чего. Их нарочно сделали листьями, чтобы переиспользовать по обе стороны соединения.
+
+Одно развёртывание может играть три роли. Роль определяется конфигурацией, а не кодом:
 
 | Роль | Определяется |
 |---|---|
@@ -75,10 +86,7 @@ graph BT
 | Локальная установка, передающая живые тренды на центральный сервер | `CentralServerHubConnectionOptions:Enabled` и не `IsCentral` |
 | Центральная установка, принимающая эти потоки | `CentralServerHubConnectionOptions:IsCentral` |
 
-Эти флаги меняют, *какие сервисы существуют* при старте, а не только их поведение — см.
-[ServiceCollectionExtensions.cs](../AscLocal.WebApi/Extensions/ServiceCollectionExtensions.cs)
-(`AddSyncServices`, `AddTrendsStreamingServices`) и
-[configuration.md](configuration.md#флаги-меняющие-граф-сервисов).
+Эти флаги меняют, *какие сервисы существуют* при старте, а не только их поведение. Смотрите [ServiceCollectionExtensions.cs](../AscLocal.WebApi/Extensions/ServiceCollectionExtensions.cs) (`AddSyncServices`, `AddTrendsStreamingServices`) и [configuration.md](configuration.md#флаги-меняющие-граф-сервисов).
 
 ## Слои запроса: от контроллера к сервису и к EF
 
@@ -108,44 +116,39 @@ sequenceDiagram
     end
 ```
 
-**Контроллер.** Наследует
-[AppServiceControllerBase.cs](../AscLocal.WebApi/Abstract/AppServiceControllerBase.cs), который
-наследует [CustomControllerBase.cs](../AscLocal.WebApi/Abstract/CustomControllerBase.cs),
-несущий `[ApiController]`, `[Route("api/[controller]/[action]")]` и
-`[Authorize(AuthenticationSchemes = "Identity.Application")]`. Поэтому почти каждый эндпоинт —
-`api/{Controller}/{Action}` без явного объявления маршрута. База также предоставляет
-`GetCurrentUserId()` и `GetProblemDetails(ErrorBase)`.
+> **Простыми словами.** `IQueryable` — описание запроса к БД, которое ещё не выполнено. `FilterByUser` дописывает в него условие по привязкам пользователя (админ и аноним видят всё).
 
-**Сервис.** Наследует [ServiceBase.cs](../AscLocal/Services/ServiceBase.cs) — обобщённый класс
-CRTP с первичным конструктором (`ServiceBase<TContext, TService>`), чтобы внедряемый `ILogger`
-был типизирован по конкретному сервису. Сервисы регистрируются **вручную** в `AddCore()`;
-сканирования сборок нет, поэтому незарегистрированный новый сервис просто не разрешится.
+**Контроллер.** Наследует [AppServiceControllerBase.cs](../AscLocal.WebApi/Abstract/AppServiceControllerBase.cs), который наследует [CustomControllerBase.cs](../AscLocal.WebApi/Abstract/CustomControllerBase.cs). В базе уже есть `[ApiController]`, `[Route("api/[controller]/[action]")]` и `[Authorize(AuthenticationSchemes = "Identity.Application")]`.
 
-**Результаты вместо исключений.** Сервисы возвращают `OneOf<...>`, а контроллер распаковывает
-его через `result.Match(...)`. Сосуществуют два диалекта:
+Поэтому почти каждый эндпоинт — `api/{Controller}/{Action}` без явного объявления маршрута. База также даёт `GetCurrentUserId()` и `GetProblemDetails(ErrorBase)`.
+
+**Сервис.** Наследует [ServiceBase.cs](../AscLocal/Services/ServiceBase.cs) — обобщённый класс CRTP (класс, который параметризует себя своим наследником) с первичным конструктором (`ServiceBase<TContext, TService>`). Так сделано, чтобы внедряемый `ILogger` был типизирован по конкретному сервису.
+
+Сервисы регистрируются **вручную** в `AddCore()`. Сканирования сборок нет.
+
+> **Осторожно.** Новый сервис не заработает, пока вы не добавите его регистрацию в `AddCore()`. DI не сможет его создать, а компилятор об этом не предупредит.
+
+**Результаты вместо исключений.** Сервисы возвращают `OneOf<...>` — результат «одно из»: либо DTO, либо ошибка. Контроллер распаковывает его через `result.Match(...)`. Сосуществуют два диалекта:
 
 | Диалект | Форма | Где |
 |---|---|---|
 | Встроенные типы OneOf | `OneOf<TDto, NotFound>`, `OneOf<TDto, NotFound, Error>`, `OneOf<Success, NotFound, Error>` | более старый код, например [Services/DailyReports](../AscLocal.Core/Services/DailyReports) |
-| Собственная модель ошибок | `OneOf<T, ErrorBase>` с `NotFoundError`, `ConflictError`, `ValidationError` (и несомым им record `PropertyValidationError`), `InternalError`, `ReferenceNotFoundError` | [AscLocal/Errors](../AscLocal/Errors), например [ClientConfigurationService.cs](../AscLocal.Core/Services/ClientConfiguration/ClientConfigurationService.cs) |
+| Собственная модель ошибок | `OneOf<T, ErrorBase>` с `NotFoundError`, `ConflictError`, `ValidationError` (и носимым им record `PropertyValidationError`), `InternalError`, `ReferenceNotFoundError` | [AscLocal/Errors](../AscLocal/Errors), например [ClientConfigurationService.cs](../AscLocal.Core/Services/ClientConfiguration/ClientConfigurationService.cs) |
 
-RFC 7807 собирается вручную методом `GetProblemDetails` базового контроллера. Фабрика
-`ConfigureAndAddProblemDetails` в
-[ServiceCollectionExtensions.cs](../AscLocal.WebApi/Extensions/ServiceCollectionExtensions.cs)
-объявлена, но **нигде не вызывается** — встроенный механизм `ProblemDetails` ASP.NET Core в
-решении не подключён, и искать его настройки бесполезно.
+RFC 7807 — стандартный формат ответа об ошибке в HTTP API. Здесь он собирается вручную, методом `GetProblemDetails` базового контроллера. Фабрика `ConfigureAndAddProblemDetails` в [ServiceCollectionExtensions.cs](../AscLocal.WebApi/Extensions/ServiceCollectionExtensions.cs) объявлена, но **нигде не вызывается**.
 
-**В новом коде предпочитайте диалект `ErrorBase`**: `ErrorType` *и есть* HTTP-статус
-(`Validation = 400`, `Forbidden = 403`, `NotFound = 404`, `Conflict = 409`,
-`ServerError = 500`), поэтому `GetProblemDetails` отображает его в RFC 7807 ProblemDetails
-бесплатно. Одна оговорка: `ReferenceNotFoundError` отображается в **403**, а не в 404. Вторая:
-в папке два пространства имён — всё это `AscLocal.Core.Errors`, кроме `ConflictError`, который
-находится в `AscLocal.Errors`.
+> **Осторожно.** Встроенный механизм `ProblemDetails` ASP.NET Core в решении не подключён. Искать его настройки бесполезно.
 
-**DTO и мапперы.** DTO, фильтр и маппер лежат рядом с сервисом (`Services/<Feature>/`), а
-сквозные транспортные DTO — в [Models/Dto](../AscLocal.Core/Models/Dto). Маппинг — написанные
-вручную методы-расширения `MapToDto()` в [Models/Mapper](../AscLocal.Core/Models/Mapper) — 28
-файлов, по одному на агрегат, без AutoMapper.
+**В новом коде предпочитайте диалект `ErrorBase`.** `ErrorType` *и есть* HTTP-статус (`Validation = 400`, `Forbidden = 403`, `NotFound = 404`, `Conflict = 409`, `ServerError = 500`). Поэтому `GetProblemDetails` отображает его в RFC 7807 ProblemDetails бесплатно.
+
+Две оговорки:
+
+- `ReferenceNotFoundError` отображается в **403**, а не в 404.
+- В папке два пространства имён: всё это `AscLocal.Core.Errors`, кроме `ConflictError` — он находится в `AscLocal.Errors`.
+
+**DTO и мапперы.** DTO (объект для передачи данных наружу), фильтр и маппер лежат рядом с сервисом (`Services/<Feature>/`). Сквозные транспортные DTO — в [Models/Dto](../AscLocal.Core/Models/Dto).
+
+Маппинг — написанные вручную методы-расширения `MapToDto()` в [Models/Mapper](../AscLocal.Core/Models/Mapper). Это 28 файлов, по одному на агрегат. AutoMapper не используется.
 
 ## Горячий путь данных: кэши вместо БД
 
@@ -181,28 +184,24 @@ sequenceDiagram
 
 БД на этом пути не участвует: ни одного запроса от прибора до экрана клиента.
 
-`DailyValuesCacheService` на этом пути не лежит: его заполняет и читает `DailyValuesService`, а
-прогревает `DailyValuesCacheUpdatingJob` каждые 15 минут.
+> **Простыми словами.** Кэш — доска с текущими цифрами, БД — архив. За живой цифрой никто не идёт в архив.
+
+`DailyValuesCacheService` на этом пути не лежит. Его заполняет и читает `DailyValuesService`, а прогревает `DailyValuesCacheUpdatingJob` каждые 15 минут.
 
 Ключевые элементы:
 
-- **Кэши** — [Services/Cache](../AscLocal.Core/Services/Cache), семь singleton'ов поверх
-  `IMemoryCache`, у каждого свой префикс ключей. `CacheDurationOptions:Trends` (30 с в
-  поставляемых значениях по умолчанию) управляет только **двумя** из них —
-  `DeviceTrendsCacheService` и `AdditionalChannelsValuesCacheService`. Остальные задают срок
-  жизни сами: `DeviceInfoCacheService` зашивает один день, `DailyValuesCacheService` и
-  `OperationsCacheService` пишут записи вообще без `MemoryCacheEntryOptions` (то есть они никогда
-  не истекают; `OperationsCacheService` — исключение только для ключа эмулируемой операции), а
-  `SyncronizationChannelsValuesCacheService` опций не читает вовсе: он ставит
-  `AbsoluteExpiration` на конец текущих суток и дополнительно включает дату в сам ключ
-  (`sync_cv_for_{key}_{дата}`).
+- **Кэши** — [Services/Cache](../AscLocal.Core/Services/Cache): семь singleton'ов поверх `IMemoryCache`, у каждого свой префикс ключей.
 
-  Две оговорки к самому `CacheDurationOptions:Trends`. В `DeviceTrendsCacheService` он ставится
-  **и** как `AbsoluteExpirationRelativeToNow`, **и** как `SlidingExpiration` — абсолютный срок
-  всё равно обрезает запись через 30 с, поэтому скользящее окно там бесполезно. В
-  `AdditionalChannelsValuesCacheService` опция управляет только ключом
-  `additional_channel_value_{listcodeId}`, а второй ключ того же сервиса,
-  `pressure_drop_calc_values_key`, зашивает `SlidingExpiration = 1 минута` литералом.
+  `CacheDurationOptions:Trends` (30 с в поставляемых значениях по умолчанию) управляет только **двумя** из них — `DeviceTrendsCacheService` и `AdditionalChannelsValuesCacheService`. Остальные задают срок жизни сами:
+
+  - `DeviceInfoCacheService` зашивает один день;
+  - `DailyValuesCacheService` и `OperationsCacheService` пишут записи вообще без `MemoryCacheEntryOptions`, то есть записи никогда не истекают (`OperationsCacheService` — исключение только для ключа эмулируемой операции);
+  - `SyncronizationChannelsValuesCacheService` опций не читает вовсе: ставит `AbsoluteExpiration` на конец текущих суток и дополнительно включает дату в сам ключ (`sync_cv_for_{key}_{дата}`).
+
+  Две оговорки к самому `CacheDurationOptions:Trends`:
+
+  - В `DeviceTrendsCacheService` он ставится **и** как `AbsoluteExpirationRelativeToNow`, **и** как `SlidingExpiration`. Абсолютный срок всё равно обрезает запись через 30 с, поэтому скользящее окно там бесполезно.
+  - В `AdditionalChannelsValuesCacheService` опция управляет только ключом `additional_channel_value_{listcodeId}`. Второй ключ того же сервиса, `pressure_drop_calc_values_key`, зашивает `SlidingExpiration = 1 минута` литералом.
 
   | Кэш | Что хранит |
   |---|---|
@@ -214,40 +213,37 @@ sequenceDiagram
   | `SyncronizationChannelsValuesCacheService` | значения каналов, подготовленные для клиента синхронизации (обратите внимание на опечатку) |
   | `CentralServerChannelMappingCacheService` | разрешение локальных ↔ центральных id каналов на центральной установке |
 
-  Последний выделяется, но не потому, что обходит `IMemoryCache` — он использует его, как и
-  остальные. Отличие в том, что он дополнительно внедряет `IServiceProvider`, чтобы разрешать
-  scoped-зависимости по требованию, и что он кэширует **отрицательные** поиски. Записей у него
-  три вида:
+  Последний выделяется, но не потому, что обходит `IMemoryCache` — он использует его, как и остальные. Отличий два: он дополнительно внедряет `IServiceProvider`, чтобы разрешать scoped-зависимости по требованию (scoped — объект живёт в пределах одного запроса), и он кэширует **отрицательные** поиски.
+
+  Записей у него четыре вида:
 
   | Ключ | Что хранит | Срок |
   |---|---|---|
   | `__central_mappings_{trace}_{type}_{localId}` | найденное отображение локального id в глобальный | `SlidingExpiration` 30 мин |
   | тот же ключ со значением `-1` | **отсутствие** отображения, чтобы неотображённый канал не вызывал запрос на каждое значение | абсолютный 30 с |
   | `__central_channel_{globalId}` | сущность `Channel` целиком | `SlidingExpiration` 30 мин |
+  | `__central_trace_by_card_{card.Id}` | `Guid` trace карточки скважины, чтобы не искать его в БД на каждое значение; при `Guid.Empty` не кэшируется | `SlidingExpiration` 30 мин |
 
-  Негативное кэширование работает в двух местах — `GetGlobalIdByTraceTypeLocalId` и
-  `ResolveChannelGlobalIdsAsync`. Trace карточки, равный `Guid.Empty`, намеренно **не**
-  кэшируется.
+  Негативное кэширование работает в двух местах — `GetGlobalIdByTraceTypeLocalId` и `ResolveChannelGlobalIdsAsync`.
 
-  Рядом в `AddCore()` живут ещё три singleton'а, которые кэшами по имени не названы, но по сути
-  ими являются: `DeviceInfoStore`, `CalculationChannelCodesSettingsService` (настройки кодов
-  каналов) и `ArchiveDataLttbDownsamplerService`.
-- **Push, а не pull** — хаб хранит подписки, рассылают задания Quartz. См.
-  [realtime-signalr.md](realtime-signalr.md).
-- **Чтение архива** идёт через `IArchiveDataRetrievalService`.
-  [CachedArchiveDataRetrievalService.cs](../AscLocal.Core/Services/Archive/CachedArchiveDataRetrievalService.cs)
-  декорирует настоящий
-  [ArchiveDataRetrievalService.cs](../AscLocal.Core/Services/Archive/ArchiveDataRetrievalService.cs)
-  и намеренно **не кэширует** окна, заканчивающиеся внутри «головы графика»
-  (`ArchiveDataOptions:ChartHeadDurationSeconds`, 900 с), чтобы устаревший ответ архива не мог
-  заслонить живые тренды. Более старые окна кэшируются с `SlidingExpiration`, равным
-  `CacheOverPeriodDurationSeconds` (300 с) — это **не** абсолютный срок: пока окно продолжают
-  запрашивать, оно живёт сколь угодно долго. Декоратор подключён явной лямбдой-фабрикой в
-  `AddCore()`, а это значит, что
-  **разрешение конкретного `ArchiveDataRetrievalService` молча обходит кэш** — всегда внедряйте
-  интерфейс. Один член изъят из правила головы графика: `GetSpecialChannelIdsAsync` кэшируется
-  безусловно, потому что набор идентификаторов каналов не меняется со временем. Четвёртый член,
-  `MapWorkModeValuesToIds`, не кэшируется вообще — это прямой проброс в декорируемый сервис.
+  > **Осторожно.** Trace карточки, равный `Guid.Empty`, намеренно **не** кэшируется.
+
+  Рядом в `AddCore()` живут ещё три singleton'а. Кэшами по имени они не названы, но по сути ими являются: `DeviceInfoStore`, `CalculationChannelCodesSettingsService` (настройки кодов каналов) и `ArchiveDataLttbDownsamplerService`.
+
+- **Push, а не pull** — сервер сам присылает данные (push), клиент их не опрашивает (pull). Хаб хранит подписки, рассылают задания Quartz. См. [realtime-signalr.md](realtime-signalr.md).
+
+- **Чтение архива** идёт через `IArchiveDataRetrievalService`. [CachedArchiveDataRetrievalService.cs](../AscLocal.Core/Services/Archive/CachedArchiveDataRetrievalService.cs) декорирует настоящий [ArchiveDataRetrievalService.cs](../AscLocal.Core/Services/Archive/ArchiveDataRetrievalService.cs).
+
+  Окна, заканчивающиеся внутри «головы графика» (`ArchiveDataOptions:ChartHeadDurationSeconds`, 900 с), декоратор намеренно **не кэширует**. Так устаревший ответ архива не заслонит живые тренды.
+
+  Более старые окна кэшируются с `SlidingExpiration`, равным `CacheOverPeriodDurationSeconds` (300 с). Это **не** абсолютный срок: пока окно продолжают запрашивать, оно живёт сколь угодно долго.
+
+  Декоратор подключён явной лямбдой-фабрикой в `AddCore()`.
+
+  > **Осторожно.** Разрешение конкретного `ArchiveDataRetrievalService` молча обходит кэш. Всегда внедряйте интерфейс.
+
+  Один член изъят из правила головы графика: `GetSpecialChannelIdsAsync` кэшируется безусловно, потому что набор идентификаторов каналов не меняется со временем. Четвёртый член, `MapWorkModeValuesToIds`, не кэшируется вообще — это прямой проброс в декорируемый сервис.
+
   ```mermaid
   graph LR
       CALLER["вызывающий код<br/>(ArchiveDataService)"]
@@ -267,19 +263,13 @@ sequenceDiagram
       style REAL fill:#fff3cd,stroke:#b8860b
   ```
 
-- **Даунсэмплинг** — графики прореживаются алгоритмом LTTB (Largest-Triangle-Three-Buckets):
-  [LttbDownsampler.cs](../AscLocal.Core/Services/Archive/LttbDownsampler.cs) — алгоритм на
-  `Span`,
-  [ArchiveDataLttbDownsamplerService.cs](../AscLocal.Core/Services/Archive/ArchiveDataLttbDownsamplerService.cs)
-  — оркестрация по сегментам.
+- **Даунсэмплинг** — графики прореживаются алгоритмом LTTB (Largest-Triangle-Three-Buckets). [LttbDownsampler.cs](../AscLocal.Core/Services/Archive/LttbDownsampler.cs) — сам алгоритм на `Span`, [ArchiveDataLttbDownsamplerService.cs](../AscLocal.Core/Services/Archive/ArchiveDataLttbDownsamplerService.cs) — оркестрация по сегментам.
 
-Из-за такого устройства регрессия производительности в UI клиента гораздо чаще оказывается
-проблемой кэша или Quartz, чем SQL. Начинайте с кэшей.
+> **Зачем это знать.** Регрессия производительности в UI клиента гораздо чаще оказывается проблемой кэша или Quartz, чем SQL. Начинайте с кэшей.
 
 ## Фоновые задания
 
-Вся регистрация Quartz — в одном файле,
-[AscLocal.Core/Jobs/Quartz.cs](../AscLocal.Core/Jobs/Quartz.cs):
+Вся регистрация Quartz — в одном файле, [AscLocal.Core/Jobs/Quartz.cs](../AscLocal.Core/Jobs/Quartz.cs):
 
 | Задание | Расписание | Группа job / trigger | Что делает |
 |---|---|---|---|
@@ -287,7 +277,7 @@ sequenceDiagram
 | [TimeSendingJob](../AscLocal.Core/Jobs/SignalR/TimeSendingJob.cs) | каждую 1 с | `desktopHubGroup` / `desktopHubGroup` | отправляет время сервера подписчикам `PermaConnectSubs`; при пустом словаре выходит сразу. **Исключения глотает молча** (`catch { }`) — сбой здесь не попадёт в логи |
 | [DailyValuesJob](../AscLocal.Core/Jobs/SignalR/DailyValuesJob.cs) | каждые 5 мин | `desktopHubGroup` / `desktopHubGroup` | отправляет суточные значения |
 | [DailyValuesCacheUpdatingJob](../AscLocal.Core/Jobs/DailyValuesCacheUpdatingJob.cs) | каждые 15 мин | `desktopHubGroup` / **`cacheRefreshingGroup`** | пересчитывает и прогревает кэш суточных значений, без SignalR. Группы job и trigger у него разные — похоже на опечатку, но на работу не влияет |
-| [ReportsGenerationJob](../AscLocal.Core/Jobs/ReportsGenerationJob.cs) | cron, `ReportsGenerationConfig:CronTriggerExpression` (по умолчанию `0 15 0 ? * * *` — 00:15) | `reportsGroup` / `reportsGroup` | формирует xlsx-отчёт за предыдущий день (триггер несёт и `StartNow()`, и cron-расписание; побеждает cron, поэтому `StartNow()` ничего не делает). **Результат отбрасывается** — см. [reports.md](reports.md#генерация-по-расписанию) |
+| [ReportsGenerationJob](../AscLocal.Core/Jobs/ReportsGenerationJob.cs) | cron, `ReportsGenerationConfig:CronTriggerExpression` (по умолчанию `0 15 0 ? * * *` — 00:15) | `reportsGroup` / `reportsGroup` | формирует xlsx-отчёт за предыдущий день. Триггер несёт и `StartNow()`, и cron-расписание; побеждает cron, поэтому `StartNow()` ничего не делает. **Результат отбрасывается** — см. [reports.md](reports.md#генерация-по-расписанию) |
 
 ```mermaid
 graph LR
@@ -320,27 +310,35 @@ graph LR
     style GC fill:#f8d7da,stroke:#b22222
 ```
 
-Три задания из пяти (`TrendsOperationsJob`, `TimeSendingJob`, `DailyValuesJob`) обслуживают
-подписки `DesktopHub`, одно прогревает кэш, одно формирует отчёт.
+Три задания из пяти (`TrendsOperationsJob`, `TimeSendingJob`, `DailyValuesJob`) обслуживают подписки `DesktopHub`. Одно прогревает кэш, одно формирует отчёт.
 
-`Quartz.Scheduler` выглядит как лазейка для кода вне DI — статическое свойство с закрытым
-сеттером и мутатором `SetScheduler()`, — но **`SetScheduler()` не вызывается нигде в решении,
-поэтому свойство всегда `null`**. Не стройте на нём ничего; разрешайте `ISchedulerFactory` из
-DI. См. [operations-and-deployment.md](operations-and-deployment.md#известные-проблемы).
+`Quartz.Scheduler` выглядит как лазейка для кода вне DI: статическое свойство с закрытым сеттером и мутатором `SetScheduler()`. Но **`SetScheduler()` не вызывается нигде в решении, поэтому свойство всегда `null`**.
 
-Ни одно задание не несёт `[DisallowConcurrentExecution]`, включая секундные — держите их работу
-строго на чтении кэшей и без блокировок.
+> **Осторожно.** Не стройте ничего на `Quartz.Scheduler`. Разрешайте `ISchedulerFactory` из DI. См. [operations-and-deployment.md](operations-and-deployment.md#известные-проблемы).
+
+Ни одно задание не несёт `[DisallowConcurrentExecution]`, включая секундные. Держите их работу строго на чтении кэшей и без блокировок.
 
 ## Отчёты
 
-Вывод в Excel построен на шаблонах через MiniExcel — `SaveAsByTemplateAsync(...)`, кроме
-`DailyValuesReportService`, который по-прежнему вызывает синхронный `SaveAsByTemplate(...)`. Пять
-шаблонов поставляются в [AscLocal.WebApi/ExcelTemplates](../AscLocal.WebApi/ExcelTemplates), а их
-пути собраны в [StaticData/FileConstants.cs](../AscLocal.Core/StaticData/FileConstants.cs).
-Генераторы: `DailyValuesReportService` в `Services/DailyValues` (суточный отчёт),
-`MeasurementsService` в `Services/DailyReports` (замеры, план), `WorkDistributionService` в
-`Services/WorkDistribution` (распределение работ, периоды работ). Подробности — в
-[reports.md](reports.md).
+Вывод в Excel построен на шаблонах через MiniExcel (библиотека для xlsx) — `SaveAsByTemplateAsync(...)`. Одно исключение: `DailyValuesReportService` по-прежнему вызывает синхронный `SaveAsByTemplate(...)`.
+
+Пять шаблонов поставляются в [AscLocal.WebApi/ExcelTemplates](../AscLocal.WebApi/ExcelTemplates), а их пути собраны в [StaticData/FileConstants.cs](../AscLocal.Core/StaticData/FileConstants.cs).
+
+Генераторы:
+
+- `DailyValuesReportService` в `Services/DailyValues` — суточный отчёт;
+- `MeasurementsService` в `Services/DailyReports` — замеры, план;
+- `WorkDistributionService` в `Services/WorkDistribution` — распределение работ, периоды работ.
+
+Подробности — в [reports.md](reports.md).
+
+## Частые ошибки новичка
+
+- Внедрили `ArchiveDataRetrievalService` классом, а не интерфейсом — кэш молча обходится.
+- Добавили сервис и забыли регистрацию в `AddCore()` — сервис не разрешится.
+- Построили код на `Quartz.Scheduler` — свойство всегда `null`, потому что `SetScheduler()` не вызывается.
+- Ждёте встроенный `ProblemDetails` ASP.NET Core — он не подключён, формат собирает `GetProblemDetails`.
+- Добавили тяжёлую работу в секундное задание — `[DisallowConcurrentExecution]` ни у одного задания нет.
 
 ## Куда дальше
 

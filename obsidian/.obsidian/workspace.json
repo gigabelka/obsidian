@@ -11,14 +11,10 @@
             "id": "66824d8adb845af9",
             "type": "leaf",
             "state": {
-              "type": "markdown",
-              "state": {
-                "file": "docs-ru/README.md",
-                "mode": "source",
-                "source": false
-              },
+              "type": "empty",
+              "state": {},
               "icon": "lucide-file",
-              "title": "README"
+              "title": "Новая вкладка"
             }
           }
         ]
@@ -190,26 +186,27 @@
   },
   "active": "66824d8adb845af9",
   "lastOpenFiles": [
+    "docs-ru/Datavisor-server",
+    "docs-ru/work",
+    "docs-ru/adr/0005-legacy-timestamp-behavior.md",
+    "docs-ru/adr/0002-two-migration-sets-one-database.md",
+    "docs-ru/adr/0006-long-and-ulid-identifiers.md",
+    "docs-ru/adr/0004-filter-by-user.md",
+    "docs-ru/adr/0003-configuration-from-database.md",
+    "docs-ru/adr/0001-caches-on-hot-path.md",
+    "docs-ru/adr",
+    "docs-ru/overview.md",
+    "docs-ru/README.md",
     "Datavizor Docs.base",
     "docs-ru/agents/issue-tracker.md",
     "docs-ru/agents/domain.md",
-    "docs-ru/adr/0006-long-and-ulid-identifiers.md",
-    "docs-ru/adr/0005-legacy-timestamp-behavior.md",
-    "docs-ru/adr/0004-filter-by-user.md",
-    "docs-ru/adr/0003-configuration-from-database.md",
-    "docs-ru/adr/0002-two-migration-sets-one-database.md",
-    "docs-ru/adr/0001-caches-on-hot-path.md",
-    "docs-ru/work",
     "docs-ru/troubleshooting.md",
     "docs-ru/synchronization.md",
     "docs-ru/reports.md",
     "docs-ru/realtime-signalr.md",
-    "docs-ru/README.md",
-    "docs-ru/overview.md",
     "docs-ru/operations-and-deployment.md",
     "docs-ru/getting-started.md",
     "docs-ru/domain.md",
-    "docs-ru/Datavisor-server",
     "docs-ru/database-and-migrations.md",
     "docs-ru/data-access-and-security.md",
     "docs-ru/conventions.md",
@@ -217,7 +214,6 @@
     "docs-ru/architecture.md",
     "docs-ru/api-surface.md",
     "docs-ru/agents",
-    "docs-ru/adr",
     "docs-ru",
     "Содержание.base",
     "AscLocal.Core/Services/RefServices/FluidType/FluidTypeDto.cs.md",

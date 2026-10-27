@@ -1,9 +1,21 @@
 # Эксплуатация и развёртывание
 
+Эта страница о том, как код доезжает до сервера и что с ним делать дальше. Здесь конвейер CI (непрерывная интеграция: автоматическая сборка и проверка после каждого коммита), публикация без Docker, накат БД, логи, health-check (проверка «я жив») и список известных проблем.
+
+## Коротко для новичка
+
+- В CI пять этапов: `cleanup` → `build-app` → `build-container` → `test-container` → `push-registry`.
+- Конвейер работает только на ветке `master` и публикует только `AscLocal.WebApi`.
+- `test-container` — единственный автотест: контейнер должен ответить 200 на `GET /swagger/index.html`.
+- Тестовый этап ходит в **общую** БД и накатывает на неё миграции.
+- Миграции сами применяются только в Development. На проде — SQL-скрипты по порядку.
+- Опции из БД не перечитываются: после изменения перезапустите хост.
+- `GET /_health` виден только с localhost.
+- Учётные данные БД и пароль `admin` закоммичены — считайте их скомпрометированными.
+
 ## Конвейер CI
 
-[.gitlab-ci.yml](../.gitlab-ci.yml) — собственный GitLab, тег раннера `srv-gitlabrunner`, каждое
-задание привязано к `$CI_COMMIT_BRANCH == "master"`. Пять этапов:
+[.gitlab-ci.yml](../.gitlab-ci.yml) — собственный GitLab, тег раннера `srv-gitlabrunner`, каждое задание привязано к `$CI_COMMIT_BRANCH == "master"`. Пять этапов:
 
 | Этап | Что делает |
 |---|---|
@@ -30,25 +42,10 @@ graph LR
 
 Что нужно усвоить:
 
-- **Закоммиченный `Dockerfile` — не то, что собирает CI.** CI генерирует свой. Файл репозитория
-  [AscLocal.WebApi/Dockerfile](../AscLocal.WebApi/Dockerfile) (многоэтапный, `sdk:8.0` →
-  `aspnet:8.0`, порты 8080/8081) содержит опечатку в пути на строке 21 —
-  `AscLocl.Sync.Shared/` вместо `AscLocal.Sync.Shared/`, — поэтому его этап restore в таком виде
-  выполниться не может. Исправьте его, прежде чем полагаться на него локально. Dockerfile для
-  `AscLocal.Sync.Server` и `docker-compose` в репозитории нет.
-- **Код 200 на `/swagger/index.html` — единственный автоматический тест в репозитории.** Всё
-  остальное проверяется вручную; см.
-  [conventions.md](conventions.md#проверка-изменения-без-тестов).
-- **Этап тестирования пишет в общую БД.** Поскольку он запускает контейнер как `Development`,
-  каждый конвейер на `master` применяет миграции обоих контекстов к БД, указанной в
-  `DB_CONNECTION_STRING`, и запускает против неё `IdentityInitializer` — включая
-  `EnsureCreatedAsync()` и учётную запись `admin`. Это окружение — также единственная причина,
-  по которой проверка проходит: вне Development `SwaggerAuthMiddleware` ответил бы 403, а не 200.
-  Так что утверждение «миграции применяются автоматически только в Development» (ниже)
-  справедливо для кода и вводит в заблуждение на практике — CI это процесс Development,
-  направленный на не-девелоперскую БД.
-- **Через CI проходит только `AscLocal.WebApi`.** `AscLocal.Sync.Server` конвейером не
-  публикуется, не упаковывается в контейнер и не тестируется.
+- **Закоммиченный `Dockerfile` — не то, что собирает CI.** CI генерирует свой. Файл репозитория [AscLocal.WebApi/Dockerfile](../AscLocal.WebApi/Dockerfile) (многоэтапный, `sdk:8.0` → `aspnet:8.0`, порты 8080/8081) содержит опечатку в пути на строке 21 — `AscLocl.Sync.Shared/` вместо `AscLocal.Sync.Shared/`, — поэтому его этап restore в таком виде выполниться не может. Исправьте его, прежде чем полагаться на него локально. Dockerfile для `AscLocal.Sync.Server` и `docker-compose` в репозитории нет.
+- **Код 200 на `/swagger/index.html` — единственный автоматический тест в репозитории.** Всё остальное проверяется вручную; см. [conventions.md](conventions.md#проверка-изменения-без-тестов).
+- **Этап тестирования пишет в общую БД.** Поскольку он запускает контейнер как `Development`, каждый конвейер на `master` применяет миграции обоих контекстов к БД, указанной в `DB_CONNECTION_STRING`, и запускает против неё `IdentityInitializer` — включая `EnsureCreatedAsync()` и учётную запись `admin`. Это окружение — также единственная причина, по которой проверка проходит: вне Development `SwaggerAuthMiddleware` ответил бы 403, а не 200. Так что утверждение «миграции применяются автоматически только в Development» (ниже) справедливо для кода и вводит в заблуждение на практике — CI это процесс Development, направленный на не-девелоперскую БД.
+- **Через CI проходит только `AscLocal.WebApi`.** `AscLocal.Sync.Server` конвейером не публикуется, не упаковывается в контейнер и не тестируется.
 
 ## Публикация без Docker
 
@@ -57,30 +54,21 @@ dotnet publish AscLocal.WebApi -c Release -r linux-x64 --self-contained false
 dotnet publish AscLocal.Sync.Server -c Release -r linux-x64 --self-contained false
 ```
 
-**Профилей публикации в репозитории нет** — ни `*.pubxml`, ни папки `PublishProfiles/`.
-Публикуйте из командной строки, как выше, или создайте профиль локально.
+**Профилей публикации в репозитории нет** — ни `*.pubxml`, ни папки `PublishProfiles/`. Публикуйте из командной строки, как выше, или создайте профиль локально.
 
-`RuntimeIdentifier` не объявлен ни в одном csproj, так что `-r` выше — единственное место, где
-указана целевая платформа. Версия, которую клиенты видят через `GET /api/Assembly/GetVersion`,
-берётся из `AssemblyVersion` в `AscLocal.WebApi.csproj` — это единственное, что при релизе нужно
-поднимать вручную.
+`RuntimeIdentifier` не объявлен ни в одном csproj, так что `-r` выше — единственное место, где указана целевая платформа. Версия, которую клиенты видят через `GET /api/Assembly/GetVersion`, берётся из `AssemblyVersion` в `AscLocal.WebApi.csproj` — это единственное, что при релизе нужно поднимать вручную.
 
-`AscLocal.WebApi.csproj` и `AscLocal.Core.csproj` включают `GenerateDocumentationFile` — описания
-в Swagger берутся из XML-файлов `AscLocal.Core.xml` и `AscLocal.WebApi.xml`, на которые в
-`Program.cs` ссылаются **по имени файла**. Переименование проекта молча ломает документацию
-Swagger; поправьте и `Program.cs`. (У `AscLocal.Sync.Server` нет файла документации, и терять в
-Swagger нечего.)
+`AscLocal.WebApi.csproj` и `AscLocal.Core.csproj` включают `GenerateDocumentationFile` — описания в Swagger берутся из XML-файлов `AscLocal.Core.xml` и `AscLocal.WebApi.xml`, на которые в `Program.cs` ссылаются **по имени файла**. Переименование проекта молча ломает документацию Swagger; поправьте и `Program.cs`. (У `AscLocal.Sync.Server` нет файла документации, и терять в Swagger нечего.)
 
-WebApi также встраивает пять шаблонов Excel из
-[AscLocal.WebApi/ExcelTemplates](../AscLocal.WebApi/ExcelTemplates) (суточный отчёт, план,
-замеры, распределение работ, периоды работ) — они должны поставляться рядом с бинарником.
+WebApi также встраивает пять шаблонов Excel из [AscLocal.WebApi/ExcelTemplates](../AscLocal.WebApi/ExcelTemplates) (суточный отчёт, план, замеры, распределение работ, периоды работ) — они должны поставляться рядом с бинарником.
+
+> **Осторожно.** Пути к шаблонам считаются от рабочего каталога процесса. Подробности — в [reports.md](reports.md#пять-шаблонов).
 
 ## Накат БД
 
-Миграции применяются автоматически **только в Development**. Для любого другого окружения
-применяйте идемпотентные SQL-скрипты по порядку — `config-schema.sql`, `main-schema.sql`, затем
-`timescaledb.sql`. Полная процедура, включая перегенерацию скриптов, — в
-[database-and-migrations.md](database-and-migrations.md#накат-в-прод).
+Миграции применяются автоматически **только в Development**. Для любого другого окружения применяйте идемпотентные SQL-скрипты по порядку — `config-schema.sql`, `main-schema.sql`, затем `timescaledb.sql`. Полная процедура, включая перегенерацию скриптов, — в [database-and-migrations.md](database-and-migrations.md#накат-в-прод).
+
+> **Простыми словами.** Идемпотентный скрипт можно запускать повторно: он не сломает уже применённые изменения.
 
 ```mermaid
 graph LR
@@ -98,30 +86,23 @@ graph LR
     style W fill:#f8d7da,stroke:#b22222
 ```
 
-Порядок важен: запуск хоста до наката приведёт к тому, что `EnsureCreatedAsync()` внутри
-`IdentityInitializer` создаст схему **без истории миграций**, и она начнёт конфликтовать со
-скриптами.
+Порядок важен: запуск хоста до наката приведёт к тому, что `EnsureCreatedAsync()` внутри `IdentityInitializer` создаст схему **без истории миграций**, и она начнёт конфликтовать со скриптами.
 
-Чек-лист перед релизом, затрагивающим модель EF:
+Чек-лист перед релизом, затрагивающим модель EF (Entity Framework — слой, который отображает C#-классы на таблицы):
 
 1. Миграция добавлена в нужный проект, стартовый проект — `AscLocal.WebApi`.
 2. Соответствующий `--idempotent` скрипт переэкспортирован в `AscLocal.Core/Migrations/Scripts/`.
-3. Сгенерированный SQL просмотрен (разрушающие операции, смена типов колонок, перестроение
-   индексов на гипертаблицах).
+3. Сгенерированный SQL просмотрен (разрушающие операции, смена типов колонок, перестроение индексов на гипертаблицах).
 4. Сделана резервная копия БД.
-5. Новые ключи конфигурации есть в `EfConfigurationDefaults` **и** вставляются миграцией для
-   существующих установок ([configuration.md](configuration.md)).
+5. Новые ключи конфигурации есть в `EfConfigurationDefaults` **и** вставляются миграцией для существующих установок ([configuration.md](configuration.md)).
 
 ## Конфигурация во время работы
 
-Эксплуатационные настройки живут в БД, а не в файлах на сервере, и **не перечитываются во время
-работы**: после изменения опции перезапустите хост. Оба контроллера опций предоставляют эндпоинт
-остановки именно для этого. См. [configuration.md](configuration.md).
+Эксплуатационные настройки живут в БД, а не в файлах на сервере, и **не перечитываются во время работы**: после изменения опции перезапустите хост. Оба контроллера опций предоставляют эндпоинт остановки именно для этого. См. [configuration.md](configuration.md).
 
 ## Логирование
 
-Serilog, настраивается секцией `Serilog` в `appsettings.json` каждого хоста (и может быть
-переопределён из БД):
+Serilog (библиотека структурированного логирования) настраивается секцией `Serilog` в `appsettings.json` каждого хоста (и может быть переопределён из БД):
 
 | Приёмник | Назначение |
 |---|---|
@@ -129,20 +110,17 @@ Serilog, настраивается секцией `Serilog` в `appsettings.jso
 | File | ежедневная ротация; `logs/log-.log` в `appsettings.json` каждого хоста, тогда как `/var/log/datavizor/`, `/var/log/sync-server/` и `/var/log/devclient/` приходят из значений по умолчанию **в БД** в `EfConfigurationDefaults` (и миграции, которая их засевает) — то есть путь в развёрнутой системе не тот, что в JSON-файле |
 | SignalR | хаб `/serilogs`, клиентский метод `ReceiveLogs` — логи в реальном времени в desktop-клиенте |
 
-Обогатители: `FromLogContext`, `WithMachineName`, `WithThreadId`. `Microsoft.EntityFrameworkCore`
-зафиксирован на `Error`, поэтому логирование команд EF по умолчанию выключено — повышайте его
-осознанно и временно, при диагностике запроса.
+Обогатители: `FromLogContext`, `WithMachineName`, `WithThreadId`. `Microsoft.EntityFrameworkCore` зафиксирован на `Error`, поэтому логирование команд EF по умолчанию выключено — повышайте его осознанно и временно, при диагностике запроса.
 
-Регистрация: `AddSerilogLogging` в
-[ServiceCollectionExtensions.cs](../AscLocal.WebApi/Extensions/ServiceCollectionExtensions.cs) и
-в [AscLocal.Sync.Server/DI.cs](../AscLocal.Sync.Server/DI.cs). Небольшое расхождение: WebApi
-читает метод хаба SignalR из конфигурации, Sync.Server зашивает `"ReceiveLogs"`.
+Регистрация: `AddSerilogLogging` в [ServiceCollectionExtensions.cs](../AscLocal.WebApi/Extensions/ServiceCollectionExtensions.cs) и в [AscLocal.Sync.Server/DI.cs](../AscLocal.Sync.Server/DI.cs). Небольшое расхождение: WebApi читает метод хаба SignalR из конфигурации, Sync.Server зашивает `"ReceiveLogs"`.
+
+> **Зачем это знать.** Путь к файлу лога в конфигурации и в развёрнутой системе может отличаться. Если логов нет там, где вы ждали, проверьте значение в БД.
 
 ## Проверки здоровья
 
-Оба хоста отображают `GET /_health` с писателем ответов HealthChecks-UI и
-`.RequireHost("localhost", "127.0.0.1")` — снаружи машины он **недоступен**, поэтому внешнему
-мониторингу нужен локальный агент или правило на обратном прокси.
+Оба хоста отображают `GET /_health` с писателем ответов HealthChecks-UI и `.RequireHost("localhost", "127.0.0.1")` — снаружи машины он **недоступен**, поэтому внешнему мониторингу нужен локальный агент или правило на обратном прокси.
+
+> **Простыми словами.** Health-check — эндпоинт, который отвечает «я жив» и заодно проверяет зависимости.
 
 | Хост | Проверки |
 |---|---|
@@ -151,20 +129,13 @@ Serilog, настраивается секцией `Serilog` в `appsettings.jso
 
 ## Заметки о сети и хостинге
 
-- Оба хоста вызывают `UseForwardedHeaders` (`XForwardedFor | XForwardedProto`) и применяют
-  **полностью разрешающую политику CORS** (любой источник с учётными данными). Для развёртывания
-  в локальной сети за обратным прокси это намеренно; выставлять так напрямую в интернет
-  небезопасно.
-- Политика cookie в WebApi устанавливает `SameSite=None` для запросов по HTTPS, чтобы desktop-клиент
-  с другого источника сохранял сессию.
-- В `Program.cs` **WebApi** настройка CORS/forwarded-headers зарегистрирована *после*
-  отображения эндпоинтов. Это работает, но необычно — не «наводите порядок» без проверки
-  кросс-доменным клиентом. `AscLocal.Sync.Server` делает по-обычному и регистрирует оба *до*
-  `MapHub`, так что здесь два хоста действительно различаются.
+- Оба хоста вызывают `UseForwardedHeaders` (`XForwardedFor | XForwardedProto`) и применяют **полностью разрешающую политику CORS** (CORS — правила, какому сайту разрешено обращаться к API; здесь любой источник с учётными данными). Для развёртывания в локальной сети за обратным прокси это намеренно; выставлять так напрямую в интернет небезопасно.
+- Политика cookie в WebApi устанавливает `SameSite=None` для запросов по HTTPS, чтобы desktop-клиент с другого источника сохранял сессию.
+- В `Program.cs` **WebApi** настройка CORS/forwarded-headers зарегистрирована *после* отображения эндпоинтов. Это работает, но необычно — не «наводите порядок» без проверки кросс-доменным клиентом. `AscLocal.Sync.Server` делает по-обычному и регистрирует оба *до* `MapHub`, так что здесь два хоста действительно различаются.
 
 ## Известные проблемы
 
-Они реальны, актуальны и о них стоит знать с первого дня.
+Все они реальны и актуальны — о них стоит знать с первого дня.
 
 | Проблема | Где | Влияние |
 |---|---|---|
@@ -182,8 +153,8 @@ Serilog, настраивается секцией `Serilog` в `appsettings.jso
 | CI применяет миграции к общей БД | этап `test-container` в [.gitlab-ci.yml](../.gitlab-ci.yml) | этап запускает образ как `Development` против БД из `DB_CONNECTION_STRING`, поэтому каждый конвейер `master` мигрирует её и запускает на ней `IdentityInitializer` |
 | Старт падает с непрозрачным `NullReferenceException`, если нет `ReportsGenerationConfig` | [ServiceCollectionExtensions.cs](../AscLocal.WebApi/Extensions/ServiceCollectionExtensions.cs) → [Jobs/Quartz.cs](../AscLocal.Core/Jobs/Quartz.cs) | секция привязывается через `.Get<DailyReportsGenerationOptions>()`, который возвращает `null`, а cron-выражение затем читается из него |
 | **`main-schema.sql` отстаёт от миграций на две** | [Migrations/Scripts](../AscLocal.Core/Migrations/Scripts) | в скрипте история до `20260903120630`, а в коде есть ещё `20260924070739_ChannelsValuesNew_Duplicate` и `20260928070700_Remove_ChartsConfs_Tables_And_Add_ClientConfs_Tables`. **Накат скриптами на свежую БД сейчас даёт неполную схему** — без гипертаблицы `channels_values_new` и без таблиц клиентских конфигураций. См. [database-and-migrations.md](database-and-migrations.md#работа-с-миграциями) |
-| `WellWorksService.UpdateOperationsPartially` пишет без проверок | [WellWorksService.cs](../AscLocal.Core/Services/Central/WellWorks/WellWorksService.cs) строка 149 | единственный **изменяющий** путь без `FilterByUser` и без `[Authorize]` на действии: роль только для чтения патчит операции любой карточки, причём поля задаются рефлексией по строковому имени из тела запроса |
-| Чтение `WellCards` без сужения в архиве и каналах | [ChannelService.cs](../AscLocal.Core/Services/Channel/ChannelService.cs) строка 115, [ArchiveDataRetrievalService.cs](../AscLocal.Core/Services/Archive/ArchiveDataRetrievalService.cs) строка 44 | подставив чужой `wellCardId`, клиент получает контекст чужой карточки — тот же класс проблемы, что у `WorkDistributionService` |
+| `WellWorksService.UpdateOperationsPartially` пишет без проверок | [WellWorksService.cs](../AscLocal.Core/Services/Central/WellWorks/WellWorksService.cs) | единственный **изменяющий** путь без `FilterByUser` и без `[Authorize]` на действии: роль только для чтения патчит операции любой карточки, причём поля задаются рефлексией по строковому имени из тела запроса |
+| Чтение `WellCards` без сужения в архиве и каналах | [ChannelService.cs](../AscLocal.Core/Services/Channel/ChannelService.cs), [ArchiveDataRetrievalService.cs](../AscLocal.Core/Services/Archive/ArchiveDataRetrievalService.cs) | подставив чужой `wellCardId`, клиент получает контекст чужой карточки — тот же класс проблемы, что у `WorkDistributionService` |
 | Мёртвые опции отчётов всё равно валидируются при старте | [DailyReportsGenerationOptionsValidator.cs](../AscLocal.Configuration.Shared/Options/AscLocal/Validators/DailyReportsGenerationOptionsValidator.cs) | `PathToReportsDirectory` и `ArchiveDepthMonth` ни на что не влияют, но стоят на `ValidateOnStart()`: мусорное значение роняет старт WebApi |
 | `TimeSendingJob` глотает исключения | [TimeSendingJob.cs](../AscLocal.Core/Jobs/SignalR/TimeSendingJob.cs) | пустой `catch { }`: сбой рассылки времени сервера не попадёт ни в логи, ни в метрики |
 | Пути шаблонов xlsx относительны рабочего каталога | [StaticData/FileConstants.cs](../AscLocal.Core/StaticData/FileConstants.cs) | все отчёты падают, если процесс запущен из другого каталога (systemd без `WorkingDirectory=`, контейнер с другим `WORKDIR`) |
