@@ -4,21 +4,21 @@
     "type": "split",
     "children": [
       {
-        "id": "ac651d68e1440b3a",
+        "id": "f81fc5911b8fa45b",
         "type": "tabs",
         "children": [
           {
-            "id": "2b3d5dcf86e6fc0a",
+            "id": "66824d8adb845af9",
             "type": "leaf",
             "state": {
               "type": "markdown",
               "state": {
-                "file": "Обучение .NET/05-Реверс-инжиниринг/Инвентарь технологий.md",
+                "file": "docs-ru/README.md",
                 "mode": "source",
                 "source": false
               },
               "icon": "lucide-file",
-              "title": "Инвентарь технологий"
+              "title": "README"
             }
           }
         ]
@@ -188,43 +188,42 @@
       "bases:Создать новую базу": false
     }
   },
-  "active": "2b3d5dcf86e6fc0a",
+  "active": "66824d8adb845af9",
   "lastOpenFiles": [
-    "Обучение .NET/05-Реверс-инжиниринг/Граф зависимостей проектов.md",
-    "Обучение .NET/05-Реверс-инжиниринг/Безопасность локального запуска.md",
-    "Обучение .NET/00-Карта/PLAN.md",
-    "Обучение .NET/00-Карта/Трекер недель.md",
-    "Обучение .NET/00-Карта/Открытые вопросы.md",
-    "Обучение .NET/00-Карта/Карта обучения.md",
-    "Обучение .NET/00-Карта/Дневник.md",
-    "Содержание.base",
-    "Обучение .NET/10-Проект-datavizor/Путь запроса.md",
+    "Datavizor Docs.base",
+    "docs-ru/agents/issue-tracker.md",
+    "docs-ru/agents/domain.md",
+    "docs-ru/adr/0006-long-and-ulid-identifiers.md",
+    "docs-ru/adr/0005-legacy-timestamp-behavior.md",
+    "docs-ru/adr/0004-filter-by-user.md",
+    "docs-ru/adr/0003-configuration-from-database.md",
+    "docs-ru/adr/0002-two-migration-sets-one-database.md",
+    "docs-ru/adr/0001-caches-on-hot-path.md",
+    "docs-ru/work",
+    "docs-ru/troubleshooting.md",
+    "docs-ru/synchronization.md",
+    "docs-ru/reports.md",
+    "docs-ru/realtime-signalr.md",
     "docs-ru/README.md",
+    "docs-ru/overview.md",
+    "docs-ru/operations-and-deployment.md",
+    "docs-ru/getting-started.md",
+    "docs-ru/domain.md",
+    "docs-ru/Datavisor-server",
+    "docs-ru/database-and-migrations.md",
+    "docs-ru/data-access-and-security.md",
+    "docs-ru/conventions.md",
+    "docs-ru/configuration.md",
+    "docs-ru/architecture.md",
+    "docs-ru/api-surface.md",
+    "docs-ru/agents",
+    "docs-ru/adr",
+    "docs-ru",
+    "Содержание.base",
     "AscLocal.Core/Services/RefServices/FluidType/FluidTypeDto.cs.md",
-    "Обучение .NET/99-Шаблоны/Шаблон-Тема.md",
-    "Обучение .NET/99-Шаблоны/Шаблон-Разбор файла.md",
-    "Обучение .NET/99-Шаблоны/Шаблон-Подсистема.md",
-    "Обучение .NET/99-Шаблоны/Шаблон-День.md",
-    "Обучение .NET/99-Шаблоны/Шаблон-Гипотеза.md",
-    "Обучение .NET/80-Пет-проект-MiniVizor/MiniVizor — журнал.md",
-    "Обучение .NET/70-Внутренности-dotnet/Внутренности .NET для собеседований.md",
-    "Обучение .NET/60-Тесты-и-инфра/Тесты и инфраструктура.md",
-    "Обучение .NET/50-Realtime-и-фон/Реальное время и фон.md",
-    "Обучение .NET/30-ASP.NET-Core/ASP.NET Core — каркас.md",
-    "Обучение .NET/20-Язык-C#/C# — что нового после TypeScript.md",
-    "Обучение .NET/10-Проект-datavizor/Обзор проекта.md",
-    "Обучение .NET/10-Проект-datavizor/Вопросы к команде.md",
-    "Обучение .NET/05-Реверс-инжиниринг/Схема БД — археология.md",
-    "Обучение .NET/05-Реверс-инжиниринг/Контрольные вопросы.md",
-    "Обучение .NET/05-Реверс-инжиниринг/Карта топологии.md",
+    "Обучение .NET/05-Реверс-инжиниринг/Инвентарь технологий.md",
     "AscLocal.Core/Services/RefServices/FluidType",
     "AscLocal.Core/Services/RefServices",
-    "AscLocal.Core/Services",
-    "AscLocal.Core",
-    "Обучение .NET/00-Карта/sedzRp31d",
-    "Обучение .NET/05-Реверс-инжиниринг/sedgW0rKe",
-    "Обучение .NET/05-Реверс-инжиниринг/sedBSkGNO",
-    "Обучение .NET/05-Реверс-инжиниринг/sedevfECe",
-    "Обучение .NET/70-Внутренности-dotnet/sedd9oKsT"
+    "AscLocal.Core/Services"
   ]
 }
