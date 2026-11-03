@@ -1,0 +1,545 @@
+"""Playwright-based downloader and index parser for metanit.com."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+import re
+import time
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+from urllib.parse import urljoin, urlparse
+
+from bs4 import BeautifulSoup
+from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
+
+from .config import (
+    ACCEPT_LANGUAGE,
+    HTML_CACHE_DIR,
+    IMAGE_CACHE_DIR,
+    MANIFEST_PATH,
+    PAGE_DELAY_RANGE_SECONDS,
+    REMOVED_METANIT_HOSTS,
+    REPORT_PATH,
+    REQUEST_TIMEOUT_MS,
+    RETRY_ATTEMPTS,
+    RETRY_BACKOFF_SECONDS,
+    SECTIONS,
+    SECTIONS_BY_SLUG,
+    USER_AGENT,
+    SectionConfig,
+)
+from .models import ArticleRef, Chapter, Manifest, Section
+
+
+class ScrapeError(RuntimeError):
+    pass
+
+
+def ensure_dirs() -> None:
+    HTML_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    IMAGE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def normalize_text(value: str) -> str:
+    return " ".join(value.replace("\xa0", " ").replace("\r", " ").split())
+
+
+def iso_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def launch_browser(playwright) -> Browser:
+    errors: list[str] = []
+    for kwargs in ({"channel": "msedge"}, {"channel": "chrome"}, {}):
+        try:
+            return playwright.chromium.launch(headless=True, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - report all launch failures
+            errors.append(f"{kwargs or 'bundled chromium'}: {exc}")
+    raise ScrapeError(
+        "Не удалось запустить браузер Playwright. Установите его командой "
+        "`tools\\.venv\\Scripts\\playwright.exe install chromium`.\n"
+        + "\n".join(errors)
+    )
+
+
+def _route_handler(route) -> None:
+    request = route.request
+    host = (urlparse(request.url).hostname or "").lower()
+    if any(blocked in host for blocked in REMOVED_METANIT_HOSTS):
+        route.abort()
+        return
+    if request.resource_type in {"image", "media", "font", "stylesheet", "xhr", "fetch"}:
+        route.abort()
+        return
+    route.continue_()
+
+
+def make_context(browser: Browser) -> BrowserContext:
+    context = browser.new_context(
+        user_agent=USER_AGENT,
+        locale="ru-RU",
+        timezone_id="Europe/Moscow",
+        viewport={"width": 1366, "height": 900},
+        java_script_enabled=False,
+    )
+    context.set_extra_http_headers({"Accept-Language": ACCEPT_LANGUAGE})
+    context.route("**/*", _route_handler)
+    return context
+
+
+def http_get(url: str) -> bytes:
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept-Language": ACCEPT_LANGUAGE,
+        },
+    )
+    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_MS / 1000) as response:
+        return response.read()
+
+
+def fetch_html(page: Page, url: str) -> bytes:
+    last_error: Exception | None = None
+    for attempt in range(RETRY_ATTEMPTS):
+        try:
+            response = page.goto(url, wait_until="domcontentloaded", timeout=REQUEST_TIMEOUT_MS)
+            if response is None:
+                raise ScrapeError("нет ответа")
+            body = response.body()
+            if response.status == 403 or "Доступ запрещён" in body.decode("utf-8", "ignore"):
+                raise ScrapeError("403 / доступ запрещён")
+            if response.status != 200:
+                raise ScrapeError(f"HTTP {response.status}")
+            if b"item center" not in body and b"item menC" not in body:
+                soup = BeautifulSoup(body.decode("utf-8", "ignore"), "html.parser")
+                if soup.select_one("div.item.center") is None:
+                    raise ScrapeError("не найден div.item.center")
+            return body
+        except Exception as exc:  # noqa: BLE001 - retry any transport error
+            last_error = exc
+            if attempt < RETRY_ATTEMPTS - 1:
+                time.sleep(RETRY_BACKOFF_SECONDS[attempt])
+
+    # Last resort: plain HTTP with the same browser-like headers.
+    try:
+        return http_get(url)
+    except Exception as exc:  # noqa: BLE001
+        raise ScrapeError(f"{url}: {last_error}; HTTP fallback: {exc}") from exc
+
+
+def read_cached_html(path: Path) -> bytes | None:
+    if path.exists():
+        return path.read_bytes()
+    return None
+
+
+def write_cached_html(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def cache_name_for_file(file_name: str, fallback: str) -> str:
+    stem = Path(file_name).stem if file_name else ""
+    if not stem:
+        stem = fallback
+    stem = re.sub(r"[^0-9A-Za-z._-]+", "_", stem)
+    return f"{stem}.html"
+
+
+def parse_index(html_bytes: bytes, cfg: SectionConfig) -> Section:
+    soup = BeautifulSoup(html_bytes.decode("utf-8", "ignore"), "html.parser")
+    toc = soup.find("ol", class_="content")
+    if toc is None:
+        raise ScrapeError(f"{cfg.slug}: не найден ol.content на странице раздела")
+
+    chapters: list[Chapter] = []
+    for li in toc.find_all("li", recursive=False):
+        paragraph = li.find("p", recursive=False)
+        chapter_link = paragraph.find("a", href=True) if paragraph else None
+        if chapter_link is None:
+            chapter_link = li.find("a", href=True)
+        if chapter_link is None:
+            continue
+        chapter_title = normalize_text(chapter_link.get_text(" ", strip=True))
+        sub = li.find("ol", class_="subsubcontent")
+        if sub is None:
+            continue
+        match = re.search(r"Глава\s+(\d+)", chapter_title, re.IGNORECASE)
+        chapter_number = int(match.group(1)) if match else len(chapters) + 1
+
+        articles: list[ArticleRef] = []
+        seen: set[str] = set()
+        for sub_li in sub.find_all("li", recursive=False):
+            link = sub_li.find("a", href=True)
+            if link is None:
+                continue
+            href = link["href"]
+            if href.startswith(("#", "javascript:")):
+                continue
+            article_url = urljoin(cfg.url, href)
+            if article_url in seen:
+                continue
+            seen.add(article_url)
+            title = normalize_text(link.get_text(" ", strip=True))
+            if not title:
+                continue
+            file_name = Path(urlparse(article_url).path).name
+            articles.append(
+                ArticleRef(
+                    url=article_url,
+                    file=file_name or f"{chapter_number}.{len(articles) + 1}.php",
+                    title=title,
+                )
+            )
+        chapters.append(Chapter(number=chapter_number, title=chapter_title, articles=articles))
+
+    if not chapters:
+        raise ScrapeError(f"{cfg.slug}: не удалось разобрать оглавление")
+
+    section_title = cfg.guide_title
+    if soup.title and soup.title.get_text(strip=True):
+        section_title = normalize_text(soup.title.get_text(" ", strip=True))
+
+    return Section(slug=cfg.slug, url=cfg.url, title=section_title, chapters=chapters)
+
+
+def find_content(soup: BeautifulSoup):
+    return soup.select_one("div.item.center")
+
+
+def parse_date(text: str) -> str | None:
+    match = re.search(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", text)
+    if not match:
+        return None
+    day, month, year = (int(part) for part in match.groups())
+    try:
+        return datetime(year, month, day).date().isoformat()
+    except ValueError:
+        return None
+
+
+def parse_article_meta(html_bytes: bytes, article_url: str) -> tuple[str | None, str | None, list[str]]:
+    soup = BeautifulSoup(html_bytes.decode("utf-8", "ignore"), "html.parser")
+    content = find_content(soup)
+    if content is None:
+        raise ScrapeError(f"{article_url}: нет div.item.center")
+
+    heading = content.find("h2") or content.find("h1")
+    title = normalize_text(heading.get_text(" ", strip=True)) if heading else None
+
+    date_node = content.find("div", class_="date")
+    updated = parse_date(date_node.get_text(" ", strip=True)) if date_node else None
+
+    images: list[str] = []
+    seen: set[str] = set()
+    for img in content.find_all("img"):
+        source = img.get("src") or img.get("data-src")
+        if not source or source.startswith("data:"):
+            srcset = img.get("srcset")
+            if srcset:
+                source = srcset.split(",")[0].strip().split(" ")[0]
+        if not source or source.startswith("data:"):
+            continue
+        absolute = urljoin(article_url, source)
+        if absolute not in seen:
+            seen.add(absolute)
+            images.append(absolute)
+    return title, updated, images
+
+
+def guess_extension(url: str, content_type: str, data: bytes) -> str:
+    type_map = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/gif": ".gif",
+        "image/webp": ".webp",
+        "image/svg+xml": ".svg",
+        "image/bmp": ".bmp",
+        "image/x-icon": ".ico",
+        "image/vnd.microsoft.icon": ".ico",
+    }
+    clean_type = (content_type or "").split(";")[0].strip().lower()
+    if clean_type in type_map:
+        return type_map[clean_type]
+    suffix = Path(urlparse(url).path).suffix.lower()
+    if suffix in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"}:
+        return ".jpg" if suffix == ".jpeg" else suffix
+    if data.startswith(b"\x89PNG"):
+        return ".png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"GIF8"):
+        return ".gif"
+    if data.startswith(b"RIFF") and b"WEBP" in data[:16]:
+        return ".webp"
+    if b"<svg" in data[:1000].lower():
+        return ".svg"
+    return ".png"
+
+
+def is_valid_image(data: bytes, extension: str) -> bool:
+    if not data:
+        return False
+    if extension == ".png":
+        return data.startswith(b"\x89PNG")
+    if extension == ".jpg":
+        return data.startswith(b"\xff\xd8\xff")
+    if extension == ".gif":
+        return data.startswith(b"GIF8")
+    if extension == ".webp":
+        return data.startswith(b"RIFF") and b"WEBP" in data[:16]
+    if extension == ".bmp":
+        return data.startswith(b"BM")
+    if extension == ".ico":
+        return data.startswith(b"\x00\x00\x01\x00")
+    if extension == ".svg":
+        head = data[:2000].lower()
+        return b"<svg" in head or b"<?xml" in head
+    return True
+
+
+def image_key(url: str) -> str:
+    return hashlib.sha1(url.encode("utf-8")).hexdigest()
+
+
+def find_cached_image(url: str) -> Path | None:
+    key = image_key(url)
+    matches = sorted(IMAGE_CACHE_DIR.glob(key + ".*"))
+    return matches[0] if matches else None
+
+
+def download_image(context: BrowserContext, url: str) -> Path:
+    cached = find_cached_image(url)
+    if cached is not None:
+        return cached
+
+    data: bytes | None = None
+    content_type = ""
+    try:
+        response = context.request.get(
+            url,
+            headers={"User-Agent": USER_AGENT, "Accept-Language": ACCEPT_LANGUAGE},
+            timeout=REQUEST_TIMEOUT_MS,
+        )
+        if response.status != 200:
+            raise ScrapeError(f"HTTP {response.status}")
+        data = response.body()
+        content_type = response.headers.get("content-type", "")
+    except Exception:  # noqa: BLE001 - fall back to urllib below
+        data = http_get(url)
+
+    extension = guess_extension(url, content_type, data)
+    if not is_valid_image(data, extension):
+        raise ScrapeError(f"ответ не похож на изображение: {url}")
+
+    path = IMAGE_CACHE_DIR / f"{image_key(url)}{extension}"
+    path.write_bytes(data)
+    return path
+
+
+def apply_limit(chapters: Iterable[Chapter], limit: int | None) -> None:
+    if not limit:
+        return
+    remaining = limit
+    for chapter in chapters:
+        if remaining <= 0:
+            chapter.articles = []
+            continue
+        chapter.articles = chapter.articles[:remaining]
+        remaining -= len(chapter.articles)
+
+
+def section_is_complete(section: Section, cfg: SectionConfig) -> bool:
+    return (
+        len(section.chapters) == cfg.expected_chapters
+        and section.article_count == cfg.expected_articles
+    )
+
+
+def scrape(
+    section_slugs: str | None = None,
+    limit: int | None = None,
+    force: bool = False,
+    download_images: bool = True,
+    allow_failures: bool = False,
+) -> int:
+    ensure_dirs()
+    started = time.time()
+    if section_slugs:
+        selected: list[SectionConfig] = []
+        for slug in section_slugs.split(","):
+            slug = slug.strip()
+            if slug not in SECTIONS_BY_SLUG:
+                raise SystemExit(f"Неизвестный раздел: {slug}")
+            selected.append(SECTIONS_BY_SLUG[slug])
+    else:
+        selected = list(SECTIONS)
+
+    full_run = section_slugs is None and limit is None
+    manifest = Manifest(generated_at=iso_now())
+    failures: list[dict[str, Any]] = []
+    images_ok = 0
+    images_failed = 0
+    articles_ok = 0
+    articles_failed = 0
+
+    with sync_playwright() as playwright:
+        browser = launch_browser(playwright)
+        context = make_context(browser)
+        page = context.new_page()
+        try:
+            for cfg in selected:
+                index_cache = HTML_CACHE_DIR / cfg.slug / "index.html"
+                index_bytes = None if force else read_cached_html(index_cache)
+                if index_bytes is None:
+                    print(f"[{cfg.slug}] загрузка оглавления ...", flush=True)
+                    index_bytes = fetch_html(page, cfg.url)
+                    write_cached_html(index_cache, index_bytes)
+
+                section = parse_index(index_bytes, cfg)
+                if full_run and not section_is_complete(section, cfg):
+                    raise ScrapeError(
+                        f"{cfg.slug}: ожидалось {cfg.expected_chapters} глав / "
+                        f"{cfg.expected_articles} статей, получено "
+                        f"{len(section.chapters)} / {section.article_count}"
+                    )
+
+                apply_limit(section.chapters, limit)
+
+                total_here = section.article_count
+                done_here = 0
+                for chapter in section.chapters:
+                    for article in chapter.articles:
+                        done_here += 1
+                        cache_file = HTML_CACHE_DIR / cfg.slug / cache_name_for_file(
+                            article.file, f"page-{done_here}"
+                        )
+                        html_bytes = None if force else read_cached_html(cache_file)
+                        state = "cached" if html_bytes is not None else "fetch"
+                        try:
+                            if html_bytes is None:
+                                html_bytes = fetch_html(page, article.url)
+                                write_cached_html(cache_file, html_bytes)
+                            title, updated, images = parse_article_meta(html_bytes, article.url)
+                            if title and not article.title:
+                                article.title = title
+                            article.updated = updated
+                            article.images = images
+                            article.status = "ok"
+                            articles_ok += 1
+                        except Exception as exc:  # noqa: BLE001 - keep going, report at the end
+                            article.status = "error"
+                            article.error = str(exc)
+                            articles_failed += 1
+                            failures.append(
+                                {"url": article.url, "error": str(exc), "stage": "article"}
+                            )
+                            print(f"  ! {article.url}: {exc}", flush=True)
+
+                        if download_images and article.status == "ok":
+                            failed_images: list[str] = []
+                            for image_url in article.images:
+                                try:
+                                    download_image(context, image_url)
+                                    images_ok += 1
+                                except Exception as exc:  # noqa: BLE001
+                                    images_failed += 1
+                                    failed_images.append(image_url)
+                                    failures.append(
+                                        {
+                                            "url": image_url,
+                                            "error": str(exc),
+                                            "stage": "image",
+                                            "page": article.url,
+                                        }
+                                    )
+                            article.images_failed = failed_images
+
+                        print(
+                            f"[{cfg.slug} {done_here}/{total_here}] "
+                            f"{Path(article.url).name} {article.status} ({state})",
+                            flush=True,
+                        )
+                        time.sleep(random.uniform(*PAGE_DELAY_RANGE_SECONDS))
+
+                manifest.sections.append(section)
+                print(
+                    f"[{cfg.slug}] готово: {len(section.chapters)} глав, "
+                    f"{section.article_count} статей",
+                    flush=True,
+                )
+        finally:
+            browser.close()
+
+    manifest.failures = failures
+    if not full_run and MANIFEST_PATH.exists():
+        try:
+            existing = load_manifest()
+        except Exception:  # noqa: BLE001 - a broken old manifest must not block a refresh
+            existing = None
+        if existing is not None:
+            merged = {item.slug: item for item in existing.sections}
+            for item in manifest.sections:
+                merged[item.slug] = item
+            manifest.sections = [merged[cfg.slug] for cfg in SECTIONS if cfg.slug in merged]
+    MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
+    MANIFEST_PATH.write_text(
+        json.dumps(manifest.to_dict(), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    report = {
+        "started_at": datetime.fromtimestamp(started, timezone.utc).isoformat(),
+        "finished_at": iso_now(),
+        "duration_seconds": round(time.time() - started, 1),
+        "full_run": full_run,
+        "sections": len(selected),
+        "articles_ok": articles_ok,
+        "articles_failed": articles_failed,
+        "images_ok": images_ok,
+        "images_failed": images_failed,
+        "failures": failures,
+    }
+    REPORT_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(
+        f"\nИтого: статей {articles_ok} ok / {articles_failed} ошибок, "
+        f"изображений {images_ok} ok / {images_failed} ошибок.",
+        flush=True,
+    )
+    if failures and not allow_failures:
+        print(f"Ошибки записаны в {REPORT_PATH}", flush=True)
+        return 1
+    return 0
+
+
+def load_manifest() -> Manifest:
+    if not MANIFEST_PATH.exists():
+        raise ScrapeError(f"Нет манифеста: {MANIFEST_PATH}. Сначала выполните scrape.")
+    data = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    return Manifest.from_dict(data)
+
+
+def main_scrape(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="mirror_metanit.py scrape")
+    parser.add_argument("--sections", help="Список slug через запятую")
+    parser.add_argument("--limit", type=int, help="Не более N статей на раздел")
+    parser.add_argument("--force", action="store_true", help="Игнорировать кэш")
+    parser.add_argument("--no-images", action="store_true", help="Не скачивать изображения")
+    parser.add_argument("--allow-failures", action="store_true", help="Не падать при ошибках")
+    args = parser.parse_args(argv)
+    return scrape(
+        section_slugs=args.sections,
+        limit=args.limit,
+        force=args.force,
+        download_images=not args.no_images,
+        allow_failures=args.allow_failures,
+    )

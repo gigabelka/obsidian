@@ -11,10 +11,14 @@
             "id": "66824d8adb845af9",
             "type": "leaf",
             "state": {
-              "type": "empty",
-              "state": {},
+              "type": "markdown",
+              "state": {
+                "file": "CSharp and .NET/10 - Руководство по gRPC/01 - Введение в gRPC/01.02 - Первый проект в Visual Studio.md",
+                "mode": "source",
+                "source": false
+              },
               "icon": "lucide-file",
-              "title": "Новая вкладка"
+              "title": "01.02 - Первый проект в Visual Studio"
             }
           }
         ]
@@ -186,6 +190,11 @@
   },
   "active": "66824d8adb845af9",
   "lastOpenFiles": [
+    "CSharp and .NET/10 - Руководство по gRPC/01 - Введение в gRPC/01.01 - Первый проект с .NET CLI.md",
+    "CSharp and .NET/01 - Полное руководство по CSharp 14 и .NET 10/01 - Введение в CSharp/01.01 - Язык CSharp и платформа .NET.md",
+    "CSharp and .NET/01 - Полное руководство по CSharp 14 и .NET 10/00 - Содержание.md",
+    "CSharp and .NET/00 - CSharp and .NET.md",
+    "docs-ru/overview.md",
     "docs-ru/Datavisor-server",
     "docs-ru/work",
     "docs-ru/adr/0005-legacy-timestamp-behavior.md",
@@ -195,7 +204,6 @@
     "docs-ru/adr/0003-configuration-from-database.md",
     "docs-ru/adr/0001-caches-on-hot-path.md",
     "docs-ru/adr",
-    "docs-ru/overview.md",
     "docs-ru/README.md",
     "Datavizor Docs.base",
     "docs-ru/agents/issue-tracker.md",
@@ -212,12 +220,9 @@
     "docs-ru/conventions.md",
     "docs-ru/configuration.md",
     "docs-ru/architecture.md",
-    "docs-ru/api-surface.md",
     "docs-ru/agents",
     "docs-ru",
     "Содержание.base",
-    "AscLocal.Core/Services/RefServices/FluidType/FluidTypeDto.cs.md",
-    "Обучение .NET/05-Реверс-инжиниринг/Инвентарь технологий.md",
     "AscLocal.Core/Services/RefServices/FluidType",
     "AscLocal.Core/Services/RefServices",
     "AscLocal.Core/Services"

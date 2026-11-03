@@ -1,0 +1,6 @@
+tools/.venv/
+tools/cache/
+tools/**/__pycache__/
+tools/tests/__pycache__/
+*.pyc
+**/.obsidian/workspace*
