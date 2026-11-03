@@ -190,6 +190,8 @@
   },
   "active": "66824d8adb845af9",
   "lastOpenFiles": [
+    "Содержание.base",
+    "CSharp and .NET/10 - Руководство по gRPC/01 - Введение в gRPC/01.02 - Первый проект в Visual Studio.md",
     "CSharp and .NET/10 - Руководство по gRPC/01 - Введение в gRPC/01.01 - Первый проект с .NET CLI.md",
     "CSharp and .NET/01 - Полное руководство по CSharp 14 и .NET 10/01 - Введение в CSharp/01.01 - Язык CSharp и платформа .NET.md",
     "CSharp and .NET/01 - Полное руководство по CSharp 14 и .NET 10/00 - Содержание.md",
@@ -218,11 +220,8 @@
     "docs-ru/database-and-migrations.md",
     "docs-ru/data-access-and-security.md",
     "docs-ru/conventions.md",
-    "docs-ru/configuration.md",
-    "docs-ru/architecture.md",
     "docs-ru/agents",
     "docs-ru",
-    "Содержание.base",
     "AscLocal.Core/Services/RefServices/FluidType",
     "AscLocal.Core/Services/RefServices",
     "AscLocal.Core/Services"
