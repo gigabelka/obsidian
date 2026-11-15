@@ -122,8 +122,13 @@ def order_string(chapter: Chapter, position: int, article_position: int) -> str:
     return f"{number:02d}.{article_position:02d}"
 
 
+def guide_prefix(cfg: SectionConfig) -> str:
+    """Префикс путей гайда в vault'е; пустой, если гайд лежит прямо в корне vault'а."""
+    return f"{cfg.folder}/" if cfg.folder else ""
+
+
 def guide_moc_path(cfg: SectionConfig) -> str:
-    return f"{cfg.folder}/00 - Содержание.md"
+    return f"{guide_prefix(cfg)}00 - Содержание.md"
 
 
 def link_target(path: str) -> str:
@@ -144,7 +149,7 @@ def build_records(manifest: Manifest, selected_slugs: list[str] | None = None) -
         for chapter_position, chapter in enumerate(section.chapters, start=1):
             if not chapter.articles:
                 continue
-            folder_rel = f"{cfg.folder}/{chapter_folder_name(chapter, chapter_position)}"
+            folder_rel = f"{guide_prefix(cfg)}{chapter_folder_name(chapter, chapter_position)}"
             folder_key = (cfg.vault.folder, folder_rel.lower())
             used = used_by_folder.setdefault(folder_key, set())
             for article_position, article in enumerate(chapter.articles, start=1):
@@ -207,6 +212,14 @@ def build_image_map(records_by_slug: dict[str, list[Record]]) -> tuple[dict[str,
     return image_map, copies
 
 
+def section_tags(cfg: SectionConfig) -> list[str]:
+    """Корневой тег vault'а и вложенный тег раздела (без дубля ``telegram/telegram``)."""
+    root_tag = cfg.vault.tag
+    if cfg.slug == root_tag:
+        return [root_tag]
+    return [root_tag, f"{root_tag}/{cfg.slug}"]
+
+
 def frontmatter(title: str, source: str, tags: list[str], extra: list[tuple[str, str]] | None = None) -> str:
     lines = ["---", f"title: {yaml_quote(title)}", f"source: {yaml_quote(source)}"]
     if extra:
@@ -232,8 +245,7 @@ def article_note(
 ) -> str:
     cfg = record.cfg
     display_title = converted.title or record.article.title
-    root_tag = cfg.vault.tag
-    tags = [root_tag, f"{root_tag}/{cfg.slug}", cfg.tag]
+    tags = section_tags(cfg) + [cfg.tag]
     extra = []
     if converted.updated:
         extra.append(("updated", converted.updated))
@@ -286,7 +298,7 @@ def guide_moc(cfg: SectionConfig, records: list[Record], titles: dict[str, str])
     head = frontmatter(
         f"Содержание — {cfg.guide_title}",
         cfg.url,
-        [cfg.vault.tag, f"{cfg.vault.tag}/{cfg.slug}"],
+        section_tags(cfg),
     )
     intro = guide_intro(cfg)
     lines = [f"# {escape_heading(cfg.guide_title)}", ""]
@@ -367,7 +379,17 @@ def obsidian_config(vault: VaultConfig) -> None:
 
 def clean_vault(vault: VaultConfig, selected: list[SectionConfig], full_build: bool) -> None:
     for cfg in selected:
-        shutil.rmtree(vault.path / cfg.folder, ignore_errors=True)
+        if cfg.folder:
+            shutil.rmtree(vault.path / cfg.folder, ignore_errors=True)
+            continue
+        # Гайд лежит в корне vault'а: удаляем только сгенерированное (папки глав
+        # `NN - ...` и содержание гайда), но не `.obsidian` и не прочие файлы.
+        shutil.rmtree(vault.path / "_attachments" / cfg.guide_slug, ignore_errors=True)
+        if vault.path.exists():
+            for child in vault.path.iterdir():
+                if child.is_dir() and re.match(r"^\d{2} - ", child.name):
+                    shutil.rmtree(child, ignore_errors=True)
+        (vault.path / guide_moc_path(cfg)).unlink(missing_ok=True)
     if full_build:
         shutil.rmtree(vault.path / "_attachments", ignore_errors=True)
         root = vault.path / vault.root_moc_name
@@ -489,7 +511,7 @@ def build_vault(clean: bool = False, section_slugs: str | None = None) -> int:
             slug: records
             for slug, records in all_records.items()
             if SECTIONS_BY_SLUG[slug].vault == vault
-            and (vault.path / SECTIONS_BY_SLUG[slug].folder).exists()
+            and (vault.path / guide_moc_path(SECTIONS_BY_SLUG[slug])).exists()
         }
         if root_records:
             write_text_lf(

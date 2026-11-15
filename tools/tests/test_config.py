@@ -30,8 +30,10 @@ class ConfigTests(unittest.TestCase):
     def test_vault_totals(self) -> None:
         self.assertEqual(len(config.sections_for_vault(config.CSHARP_VAULT)), 11)
         self.assertEqual(len(config.sections_for_vault(config.WEB_VAULT)), 3)
-        self.assertEqual(config.TOTAL_ARTICLES, 807)
-        self.assertEqual(config.TOTAL_CHAPTERS, 129)
+        self.assertEqual(len(config.sections_for_vault(config.TELEGRAM_VAULT)), 1)
+        # 807 статей / 129 глав metanit + 124 статьи / 14 глав Telegram.
+        self.assertEqual(config.TOTAL_ARTICLES, 807 + 124)
+        self.assertEqual(config.TOTAL_CHAPTERS, 129 + 14)
 
     def test_web_guides(self) -> None:
         expected = {

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import tempfile
+import types
 import unittest
+from pathlib import Path
 
 from metanit_tool import config
+from metanit_tool import vault as vault_module
 from metanit_tool.converter import convert_article
 from metanit_tool.models import ArticleRef
 from metanit_tool.scraper import (
@@ -62,6 +66,30 @@ class TelegramConfigTests(unittest.TestCase):
         self.assertEqual(cfg.guide_slug, "telegram-api")
         self.assertEqual(config.sections_for_vault(config.TELEGRAM_VAULT), (cfg,))
 
+    def test_guide_lives_in_vault_root(self) -> None:
+        cfg = telegram_cfg()
+        self.assertEqual(cfg.folder, "")
+        self.assertEqual(vault_module.guide_prefix(cfg), "")
+        self.assertEqual(vault_module.guide_moc_path(cfg), "00 - Содержание.md")
+
+    def test_clean_vault_keeps_foreign_files(self) -> None:
+        cfg = telegram_cfg()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_vault = types.SimpleNamespace(path=root)
+            (root / ".obsidian").mkdir()
+            (root / ".obsidian" / "app.json").write_text("{}", encoding="utf-8")
+            (root / "01 - Getting started").mkdir()
+            (root / "01 - Getting started" / "01.01 - A.md").write_text("x", encoding="utf-8")
+            (root / "00 - Содержание.md").write_text("x", encoding="utf-8")
+            (root / "My notes").mkdir()
+            (root / "My notes" / "keep.md").write_text("x", encoding="utf-8")
+            vault_module.clean_vault(fake_vault, [cfg], full_build=False)
+            self.assertTrue((root / ".obsidian" / "app.json").exists())
+            self.assertTrue((root / "My notes" / "keep.md").exists())
+            self.assertFalse((root / "01 - Getting started").exists())
+            self.assertFalse((root / "00 - Содержание.md").exists())
+
 
 class TelegramUrlTests(unittest.TestCase):
     def test_article_url(self) -> None:
@@ -73,7 +101,14 @@ class TelegramUrlTests(unittest.TestCase):
         )
 
     def test_non_article_links(self) -> None:
-        for href in ("#local", "/method/auth.sendCode", "/api", "/api.md", "/mtproto/x"):
+        for href in (
+            "#local",
+            "/method/auth.sendCode",
+            "/api",
+            "/api.md",
+            "/api/config.json",
+            "/mtproto/x",
+        ):
             self.assertIsNone(telegram_article_url(href, f"{BASE}/api"), href)
         self.assertIsNone(telegram_article_url("https://telegram.org/api/x", f"{BASE}/api"))
 
@@ -86,8 +121,22 @@ class TelegramUrlTests(unittest.TestCase):
 
 
 class TelegramIndexTests(unittest.TestCase):
+    def test_extra_articles_form_last_chapter(self) -> None:
+        extra = (("nearby", "Nearby"), ("auth", "Duplicate of an index article"))
+        section = parse_telegram_index(INDEX_HTML, telegram_cfg(), extra_articles=extra)
+        last = section.chapters[-1]
+        self.assertEqual(last.title, config.TELEGRAM_EXTRA_CHAPTER)
+        self.assertEqual(last.number, 4)
+        # Статья, уже стоящая в оглавлении, не дублируется.
+        self.assertEqual([a.url for a in last.articles], [f"{BASE}/api/nearby"])
+
+    def test_extra_articles_are_configured(self) -> None:
+        paths = [path for path, _ in config.TELEGRAM_EXTRA_ARTICLES]
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertTrue(all(not path.endswith(".json") for path in paths))
+
     def test_parse_index(self) -> None:
-        section = parse_telegram_index(INDEX_HTML, telegram_cfg())
+        section = parse_telegram_index(INDEX_HTML, telegram_cfg(), extra_articles=())
         titles = [chapter.title for chapter in section.chapters]
         # «API methods» содержит только внешние ссылки и отбрасывается.
         self.assertEqual(titles, ["Getting started", "Security", "Managed bots"])
@@ -108,7 +157,7 @@ class TelegramIndexTests(unittest.TestCase):
         self.assertEqual(section.chapters[1].articles[0].file, "end-to-end__video-calls")
 
     def test_blocks_before_telegram_api_are_skipped(self) -> None:
-        section = parse_telegram_index(INDEX_HTML, telegram_cfg())
+        section = parse_telegram_index(INDEX_HTML, telegram_cfg(), extra_articles=())
         all_urls = {a.url for c in section.chapters for a in c.articles}
         self.assertFalse(any("/bots/api" in url for url in all_urls))
 

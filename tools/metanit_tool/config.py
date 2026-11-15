@@ -29,6 +29,22 @@ ACCEPT_LANGUAGE = "ru-RU,ru;q=0.9,en;q=0.8"
 TELEGRAM_BASE_URL = "https://core.telegram.org"
 TELEGRAM_ACCEPT_LANGUAGE = "en-US,en;q=0.9"
 
+# Статьи /api/*, на которые ссылаются другие страницы, но которых нет в оглавлении
+# https://core.telegram.org/api. Попадают в отдельную главу в конце гайда.
+# Обновляются по списку `orphans` из tools/cache/report.json после scrape.
+TELEGRAM_EXTRA_CHAPTER = "Other articles not listed in the index"
+TELEGRAM_EXTRA_ARTICLES: tuple[tuple[str, str], ...] = (
+    ("bots/connected-business-bots", "Connected business bots"),
+    ("nearby", "Nearby users and chats"),
+    ("file-reference-generator", "File reference generator"),
+    ("file-references/sources", "File reference sources"),
+    ("file-references/db-schema", "DB schema"),
+    ("file-references/map-schema", "File reference map file schema"),
+    ("file-references/incoming-traversers", "Incoming file reference traversers"),
+    ("file-references/outgoing-traversers", "Outgoing file reference traversers"),
+    ("file-references/refresh-actions", "Refresh actions"),
+)
+
 REQUEST_TIMEOUT_MS = 30_000
 RETRY_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = (2, 4, 8)
@@ -250,17 +266,18 @@ SECTIONS: tuple[SectionConfig, ...] = (
         expected_articles=36,
         vault=WEB_VAULT,
     ),
-    # Ожидаемые числа — по оглавлению https://core.telegram.org/api.
-    # Уточняются после первого полного scrape (см. CLAUDE.md).
+    # 13 глав / 115 статей из оглавления https://core.telegram.org/api
+    # + глава TELEGRAM_EXTRA_CHAPTER (9 статей) = 14 / 124.
     SectionConfig(
         slug="telegram",
         url=f"{TELEGRAM_BASE_URL}/api",
         guide_title="Telegram API",
-        folder="01 - Telegram API",
+        # Пустая папка: гайд лежит прямо в корне vault'а «Telegram API».
+        folder="",
         tag="telegram-api",
         guide_slug="telegram-api",
-        expected_chapters=0,
-        expected_articles=0,
+        expected_chapters=14,
+        expected_articles=124,
         vault=TELEGRAM_VAULT,
     ),
 )

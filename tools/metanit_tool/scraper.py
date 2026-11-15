@@ -30,6 +30,8 @@ from .config import (
     SECTIONS,
     SECTIONS_BY_SLUG,
     TELEGRAM_ACCEPT_LANGUAGE,
+    TELEGRAM_EXTRA_ARTICLES,
+    TELEGRAM_EXTRA_CHAPTER,
     USER_AGENT,
     SectionConfig,
 )
@@ -182,6 +184,9 @@ def telegram_article_url(href: str, base_url: str) -> str | None:
         return None
     if not parsed.path.startswith("/api/") or parsed.path == "/api/":
         return None
+    if parsed.path.endswith((".json", ".md")):
+        # Файлы данных и markdown-версии страниц, а не статьи.
+        return None
     return absolute
 
 
@@ -217,12 +222,17 @@ def _heading_article_link(heading, base_url: str) -> tuple[str, str] | None:
     return None
 
 
-def parse_telegram_index(html_bytes: bytes, cfg: SectionConfig) -> Section:
+def parse_telegram_index(
+    html_bytes: bytes,
+    cfg: SectionConfig,
+    extra_articles: tuple[tuple[str, str], ...] = TELEGRAM_EXTRA_ARTICLES,
+) -> Section:
     """Оглавление https://core.telegram.org/api.
 
     Главы — ``h3`` после ``h3#telegram-api`` (блоки Bot API, TDLib и Gateway API
     пропускаются). Статьи — ссылки ``/api/...`` в ``h4``. Если сам ``h3`` — ссылка
     на статью, она становится первой статьёй главы. Ссылки вне ``/api/`` пропускаются.
+    ``extra_articles`` — статьи вне оглавления, добавляются последней главой.
     """
     soup = BeautifulSoup(html_bytes.decode("utf-8", "ignore"), "html.parser")
     content = soup.select_one("div#dev_page_content")
@@ -261,6 +271,13 @@ def parse_telegram_index(html_bytes: bytes, cfg: SectionConfig) -> Section:
             link = _heading_article_link(heading, cfg.url)
             if link is not None:
                 add_article(current, link[0], link[1] or _heading_text(heading))
+
+    # Статьи, которых нет в оглавлении, но на которые ссылаются другие страницы.
+    if extra_articles:
+        extra = Chapter(number=len(chapters) + 1, title=TELEGRAM_EXTRA_CHAPTER)
+        for path, extra_title in extra_articles:
+            add_article(extra, f"{cfg.url.rstrip('/')}/{path}", extra_title)
+        chapters.append(extra)
 
     # Нумерация глав должна быть сплошной после отбрасывания пустых.
     chapters = [chapter for chapter in chapters if chapter.articles]
