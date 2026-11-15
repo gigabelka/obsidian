@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "Claude Code Bridge",
-    "description": "Loads CLAUDE.md, subagent definitions and skills from a project's .claude directory into DSH sessions."
-  }
-}

@@ -14,7 +14,10 @@ from metanit_tool.verify import verify
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mirror_metanit.py",
-        description="Скачивает руководства metanit.com и собирает Obsidian-vault.",
+        description=(
+            "Скачивает руководства metanit.com и документацию core.telegram.org/api "
+            "и собирает Obsidian-vault."
+        ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 

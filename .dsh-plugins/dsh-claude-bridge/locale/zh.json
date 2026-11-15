@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "Claude Code 桥接",
-    "description": "从项目的 .claude 目录加载 CLAUDE.md、子代理定义与技能到 DSH 会话。"
-  }
-}

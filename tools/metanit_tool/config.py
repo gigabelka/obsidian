@@ -26,6 +26,9 @@ USER_AGENT = (
 )
 ACCEPT_LANGUAGE = "ru-RU,ru;q=0.9,en;q=0.8"
 
+TELEGRAM_BASE_URL = "https://core.telegram.org"
+TELEGRAM_ACCEPT_LANGUAGE = "en-US,en;q=0.9"
+
 REQUEST_TIMEOUT_MS = 30_000
 RETRY_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = (2, 4, 8)
@@ -41,6 +44,15 @@ class VaultConfig:
     folder: str
     title: str
     source_url: str
+    # Источник, из которого собирается vault: "metanit" или "telegram".
+    site: str = "metanit"
+    # Корневой тег заметок vault'а.
+    tag: str = "metanit"
+    # Текст о правах на материалы для корневого MOC (две строки через \n).
+    rights_note: str = (
+        "Материалы принадлежат автору сайта metanit.com;\n"
+        "копия предназначена для личного офлайн-чтения."
+    )
 
     @property
     def path(self) -> Path:
@@ -66,7 +78,18 @@ WEB_VAULT = VaultConfig(
     title="Metanit — Веб-разработка",
     source_url=f"{BASE_URL}/web/",
 )
-VAULTS: tuple[VaultConfig, ...] = (CSHARP_VAULT, WEB_VAULT)
+TELEGRAM_VAULT = VaultConfig(
+    folder="Telegram API",
+    title="Telegram — API",
+    source_url=f"{TELEGRAM_BASE_URL}/api",
+    site="telegram",
+    tag="telegram",
+    rights_note=(
+        "Материалы принадлежат Telegram;\n"
+        "копия предназначена для личного офлайн-чтения."
+    ),
+)
+VAULTS: tuple[VaultConfig, ...] = (CSHARP_VAULT, WEB_VAULT, TELEGRAM_VAULT)
 VAULTS_BY_FOLDER = {vault.folder: vault for vault in VAULTS}
 
 
@@ -226,6 +249,19 @@ SECTIONS: tuple[SectionConfig, ...] = (
         expected_chapters=6,
         expected_articles=36,
         vault=WEB_VAULT,
+    ),
+    # Ожидаемые числа — по оглавлению https://core.telegram.org/api.
+    # Уточняются после первого полного scrape (см. CLAUDE.md).
+    SectionConfig(
+        slug="telegram",
+        url=f"{TELEGRAM_BASE_URL}/api",
+        guide_title="Telegram API",
+        folder="01 - Telegram API",
+        tag="telegram-api",
+        guide_slug="telegram-api",
+        expected_chapters=0,
+        expected_articles=0,
+        vault=TELEGRAM_VAULT,
     ),
 )
 

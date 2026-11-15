@@ -235,7 +235,8 @@ def verify_vault(
     configured = {cfg.slug for cfg in sections_for_vault(vault)}
     if set(records_by_slug) == configured:
         expected = sum(cfg.expected_articles for cfg in sections_for_vault(vault))
-        if expected_articles != expected:
+        # 0 — число для раздела ещё не зафиксировано в config.py, сверка пропускается.
+        if expected and expected_articles != expected:
             result.error(
                 f"ожидалось {expected} статей в манифесте, найдено {expected_articles}"
             )

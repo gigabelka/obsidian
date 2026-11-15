@@ -232,7 +232,8 @@ def article_note(
 ) -> str:
     cfg = record.cfg
     display_title = converted.title or record.article.title
-    tags = ["metanit", f"metanit/{cfg.slug}", cfg.tag]
+    root_tag = cfg.vault.tag
+    tags = [root_tag, f"{root_tag}/{cfg.slug}", cfg.tag]
     extra = []
     if converted.updated:
         extra.append(("updated", converted.updated))
@@ -259,6 +260,9 @@ def article_note(
 
 
 def guide_intro(cfg: SectionConfig) -> str:
+    if cfg.vault.site != "metanit":
+        # Страница оглавления Telegram — набор карточек со ссылками, вводного текста нет.
+        return ""
     index_path = HTML_CACHE_DIR / cfg.slug / "index.html"
     if not index_path.exists():
         return ""
@@ -282,7 +286,7 @@ def guide_moc(cfg: SectionConfig, records: list[Record], titles: dict[str, str])
     head = frontmatter(
         f"Содержание — {cfg.guide_title}",
         cfg.url,
-        ["metanit", f"metanit/{cfg.slug}"],
+        [cfg.vault.tag, f"{cfg.vault.tag}/{cfg.slug}"],
     )
     intro = guide_intro(cfg)
     lines = [f"# {escape_heading(cfg.guide_title)}", ""]
@@ -310,7 +314,7 @@ def root_moc(vault: VaultConfig, records_by_slug: dict[str, list[Record]]) -> st
     head = frontmatter(
         vault.title,
         vault.source_url,
-        ["metanit"],
+        [vault.tag],
     )
     lines = [
         f"# {vault.title}",
@@ -339,8 +343,7 @@ def root_moc(vault: VaultConfig, records_by_slug: dict[str, list[Record]]) -> st
             f"Всего руководств: {len(records_by_slug)}; статей: {total_articles}.",
             "Заметки содержат YAML-свойства, оглавления, локальные изображения и ссылки навигации.",
             "",
-            f"Источник: {vault.source_url}. Материалы принадлежат автору сайта metanit.com;",
-            "копия предназначена для личного офлайн-чтения.",
+            f"Источник: {vault.source_url}. {vault.rights_note}",
         ]
     )
     return head + "\n" + "\n".join(lines).rstrip() + "\n"
@@ -432,7 +435,13 @@ def build_vault(clean: bool = False, section_slugs: str | None = None) -> int:
                     warnings.append(f"нет кэша: {record.article.url}")
                     continue
                 try:
-                    converted = convert_article(html_bytes, record.article, url_to_note, image_map)
+                    converted = convert_article(
+                        html_bytes,
+                        record.article,
+                        url_to_note,
+                        image_map,
+                        site=vault.site,
+                    )
                 except Exception as exc:  # noqa: BLE001 - report and continue
                     warnings.append(f"ошибка конвертации {record.article.url}: {exc}")
                     continue

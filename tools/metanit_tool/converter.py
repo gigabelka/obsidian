@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Comment
 from markdownify import MarkdownConverter
 
 from .config import BRUSH_LANGUAGES, CONSOLE_CLASSES
@@ -65,9 +65,12 @@ def _detect_code_language(attrs: str, unknown: list[str]) -> tuple[str, bool]:
     return "", False
 
 
-def _clean_code(inner: str, console: bool, language: str) -> str:
+def _clean_code(inner: str, console: bool, language: str, strip_links: bool = False) -> str:
     inner = re.sub(r"<br\s*/?>", "\n", inner, flags=re.IGNORECASE)
     inner = re.sub(r"</?code\b[^>]*>", "", inner, flags=re.IGNORECASE)
+    if strip_links:
+        # Telegram оборачивает имена типов в TL-схемах в <a href='/constructor/...'>.
+        inner = re.sub(r"</?a\b[^>]*>", "", inner, flags=re.IGNORECASE)
     if console:
         inner = re.sub(r"<span\b[^>]*>", "", inner, flags=re.IGNORECASE)
         inner = re.sub(r"</span\s*>", "", inner, flags=re.IGNORECASE)
@@ -83,7 +86,20 @@ def _clean_code(inner: str, console: bool, language: str) -> str:
     return inner
 
 
-def _extract_code_blocks(html_text: str) -> tuple[str, list[dict[str, str]], list[str]]:
+def _detect_telegram_language(attrs: str, inner: str) -> str:
+    """Язык блока кода на core.telegram.org: ``language-*`` или TL-схема."""
+    match = re.search(r"language-([A-Za-z0-9+#_-]+)", attrs + " " + inner[:200])
+    if match:
+        return match.group(1).lower()
+    # TL-схема: ссылки на /constructor/, /method/ или /type/ внутри кода.
+    if re.search(r"""href=['"]/(?:constructor|method|type)/""", inner):
+        return "tl"
+    return ""
+
+
+def _extract_code_blocks(
+    html_text: str, site: str = "metanit"
+) -> tuple[str, list[dict[str, str]], list[str]]:
     """Pull <pre> blocks out of the raw HTML.
 
     BeautifulSoup parses unescaped generic types such as
@@ -93,17 +109,22 @@ def _extract_code_blocks(html_text: str) -> tuple[str, list[dict[str, str]], lis
     blocks: list[dict[str, str]] = []
     unknown: list[str] = []
 
-    # metanit occasionally emits the tag name as "class=..." (missing <span).
-    html_text = re.sub(r'<class="([^"]*)">', r'<span class="\1">', html_text)
-    html_text = re.sub(r'</class="[^"]*">', "</span>", html_text)
+    if site != "telegram":
+        # metanit occasionally emits the tag name as "class=..." (missing <span).
+        html_text = re.sub(r'<class="([^"]*)">', r'<span class="\1">', html_text)
+        html_text = re.sub(r'</class="[^"]*">', "</span>", html_text)
 
     pattern = re.compile(r"<pre\b([^>]*)>(.*?)</pre\s*>", re.DOTALL | re.IGNORECASE)
 
     def replace(match: re.Match[str]) -> str:
         attrs = match.group(1)
         inner = match.group(2)
-        language, console = _detect_code_language(attrs, unknown)
-        code = _clean_code(inner, console, language)
+        if site == "telegram":
+            language, console = _detect_telegram_language(attrs, inner), False
+            code = _clean_code(inner, console, language, strip_links=True)
+        else:
+            language, console = _detect_code_language(attrs, unknown)
+            code = _clean_code(inner, console, language)
         index = len(blocks)
         blocks.append({"language": language, "code": code})
         return f'<pre data-code-id="{index}"></pre>'
@@ -336,6 +357,13 @@ def _prepare(content, article_url: str, url_to_note: dict[str, str], image_map: 
             for cell in first_row.find_all("td"):
                 cell.name = "th"
 
+    _map_images(content, article_url, image_map)
+    _map_links(content, article_url, url_to_note)
+
+    return unknown_brushes
+
+
+def _map_images(content, article_url: str, image_map: dict[str, str]) -> None:
     for image in content.find_all("img"):
         source = image.get("src") or image.get("data-src")
         if not source:
@@ -351,9 +379,30 @@ def _prepare(content, article_url: str, url_to_note: dict[str, str], image_map: 
         if vault_path:
             image["data-vault-src"] = vault_path
 
+
+def _map_links(
+    content,
+    article_url: str,
+    url_to_note: dict[str, str],
+    anchors: dict[str, str] | None = None,
+) -> None:
+    """Проставляет ``data-vault-path`` ссылкам на заметки vault'а.
+
+    ``anchors`` (``id`` → текст заголовка) включает режим Telegram: ссылки вида
+    ``#id`` на той же странице превращаются в ``[[#Заголовок|текст]]``, а если
+    заголовок для ссылки не найден или в нём есть символы, ломающие wikilink,
+    остаётся просто текст.
+    """
     for link in content.find_all("a", href=True):
         href = link["href"]
         if href.startswith("#"):
+            if anchors is None:
+                continue
+            heading = anchors.get(href[1:])
+            if heading and not re.search(r"[#|^\[\]:]", heading):
+                link["data-vault-path"] = f"#{heading}"
+            else:
+                link.unwrap()
             continue
         absolute = normalize_url(urljoin(article_url, href))
         vault_path = url_to_note.get(absolute)
@@ -361,7 +410,84 @@ def _prepare(content, article_url: str, url_to_note: dict[str, str], image_map: 
             link["data-vault-path"] = vault_path
         link["href"] = absolute
 
-    return unknown_brushes
+
+def _prepare_telegram(
+    content, article_url: str, url_to_note: dict[str, str], image_map: dict[str, str]
+) -> None:
+    """Подготовка ``div#dev_page_content`` страницы core.telegram.org."""
+    for comment in content.find_all(string=lambda node: isinstance(node, Comment)):
+        comment.extract()
+    for selector in ("div.llm-hint", "script", "style"):
+        for node in content.select(selector):
+            node.decompose()
+
+    # Карта «якорь → текст заголовка» нужна для ссылок на разделы той же страницы.
+    anchors: dict[str, str] = {}
+    headings = content.find_all(re.compile(r"^h[1-6]$"))
+    for heading in headings:
+        anchor_nodes = heading.select("a.anchor")
+        text_source = BeautifulSoup(str(heading), "html.parser")
+        for node in text_source.select("a.anchor"):
+            node.decompose()
+        text = normalize_text(text_source.get_text(" ", strip=True))
+        for node in anchor_nodes:
+            name = node.get("name") or node.get("id")
+            if name and text:
+                anchors[str(name)] = text
+            node.decompose()
+
+    # Минимальный уровень заголовка в статье становится `##` (`#` — название заметки).
+    if headings:
+        shift = 2 - min(int(heading.name[1]) for heading in headings)
+        for heading in headings:
+            heading.name = f"h{min(6, max(2, int(heading.name[1]) + shift))}"
+
+    for table in content.find_all("table"):
+        first_row = table.find("tr")
+        if first_row is not None and first_row.find("th") is None:
+            for cell in first_row.find_all("td"):
+                cell.name = "th"
+
+    _map_images(content, article_url, image_map)
+    _map_links(content, article_url, url_to_note, anchors=anchors)
+
+
+def _convert_telegram_article(
+    html_bytes: bytes,
+    article: ArticleRef,
+    url_to_note: dict[str, str],
+    image_map: dict[str, str],
+) -> ConvertedArticle:
+    html_text, code_blocks, _ = _extract_code_blocks(
+        html_bytes.decode("utf-8", "ignore"), site="telegram"
+    )
+    soup = BeautifulSoup(html_text, "html.parser")
+    content = soup.select_one("div#dev_page_content")
+    if content is None:
+        raise ValueError(f"{article.url}: нет div#dev_page_content")
+
+    _prepare_telegram(content, article.url, url_to_note, image_map)
+
+    converter = ObsidianConverter(
+        heading_style="ATX",
+        bullets="-",
+        strong_em_symbol="*",
+    )
+    converter.code_blocks = code_blocks
+    markdown = cleanup_markdown(converter.convert(str(content)))
+    markdown = escape_literal_html(markdown)
+
+    unknown_tags = sorted({tag.name for tag in content.find_all(True)} - KNOWN_TAGS)
+    warnings = []
+    if unknown_tags:
+        warnings.append("unknown tags: " + ", ".join(unknown_tags))
+
+    return ConvertedArticle(
+        title=article.title,
+        updated=article.updated,
+        markdown=markdown,
+        warnings=warnings,
+    )
 
 
 def convert_article(
@@ -369,7 +495,11 @@ def convert_article(
     article: ArticleRef,
     url_to_note: dict[str, str],
     image_map: dict[str, str],
+    site: str = "metanit",
 ) -> ConvertedArticle:
+    if site == "telegram":
+        return _convert_telegram_article(html_bytes, article, url_to_note, image_map)
+
     html_text, code_blocks, unknown_brushes_from_pre = _extract_code_blocks(
         html_bytes.decode("utf-8", "ignore")
     )

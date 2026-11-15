@@ -29,6 +29,7 @@ from .config import (
     RETRY_BACKOFF_SECONDS,
     SECTIONS,
     SECTIONS_BY_SLUG,
+    TELEGRAM_ACCEPT_LANGUAGE,
     USER_AGENT,
     SectionConfig,
 )
@@ -78,32 +79,53 @@ def _route_handler(route) -> None:
     route.continue_()
 
 
-def make_context(browser: Browser) -> BrowserContext:
+SITE_ACCEPT_LANGUAGE = {
+    "metanit": ACCEPT_LANGUAGE,
+    "telegram": TELEGRAM_ACCEPT_LANGUAGE,
+}
+
+
+def make_context(browser: Browser, site: str = "metanit") -> BrowserContext:
+    accept_language = SITE_ACCEPT_LANGUAGE.get(site, ACCEPT_LANGUAGE)
     context = browser.new_context(
         user_agent=USER_AGENT,
-        locale="ru-RU",
+        locale="en-US" if site == "telegram" else "ru-RU",
         timezone_id="Europe/Moscow",
         viewport={"width": 1366, "height": 900},
         java_script_enabled=False,
     )
-    context.set_extra_http_headers({"Accept-Language": ACCEPT_LANGUAGE})
+    context.set_extra_http_headers({"Accept-Language": accept_language})
     context.route("**/*", _route_handler)
     return context
 
 
-def http_get(url: str) -> bytes:
+def http_get(url: str, site: str = "metanit") -> bytes:
     request = urllib.request.Request(
         url,
         headers={
             "User-Agent": USER_AGENT,
-            "Accept-Language": ACCEPT_LANGUAGE,
+            "Accept-Language": SITE_ACCEPT_LANGUAGE.get(site, ACCEPT_LANGUAGE),
         },
     )
     with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_MS / 1000) as response:
         return response.read()
 
 
-def fetch_html(page: Page, url: str) -> bytes:
+def validate_page(body: bytes, site: str) -> None:
+    """Бросает ScrapeError, если ответ не похож на страницу сайта."""
+    if site == "telegram":
+        if b"dev_page_content" not in body:
+            raise ScrapeError("не найден div#dev_page_content")
+        return
+    if "Доступ запрещён" in body.decode("utf-8", "ignore"):
+        raise ScrapeError("403 / доступ запрещён")
+    if b"item center" not in body and b"item menC" not in body:
+        soup = BeautifulSoup(body.decode("utf-8", "ignore"), "html.parser")
+        if soup.select_one("div.item.center") is None:
+            raise ScrapeError("не найден div.item.center")
+
+
+def fetch_html(page: Page, url: str, site: str = "metanit") -> bytes:
     last_error: Exception | None = None
     for attempt in range(RETRY_ATTEMPTS):
         try:
@@ -111,14 +133,11 @@ def fetch_html(page: Page, url: str) -> bytes:
             if response is None:
                 raise ScrapeError("нет ответа")
             body = response.body()
-            if response.status == 403 or "Доступ запрещён" in body.decode("utf-8", "ignore"):
+            if response.status == 403:
                 raise ScrapeError("403 / доступ запрещён")
             if response.status != 200:
                 raise ScrapeError(f"HTTP {response.status}")
-            if b"item center" not in body and b"item menC" not in body:
-                soup = BeautifulSoup(body.decode("utf-8", "ignore"), "html.parser")
-                if soup.select_one("div.item.center") is None:
-                    raise ScrapeError("не найден div.item.center")
+            validate_page(body, site)
             return body
         except Exception as exc:  # noqa: BLE001 - retry any transport error
             last_error = exc
@@ -127,7 +146,9 @@ def fetch_html(page: Page, url: str) -> bytes:
 
     # Last resort: plain HTTP with the same browser-like headers.
     try:
-        return http_get(url)
+        body = http_get(url, site)
+        validate_page(body, site)
+        return body
     except Exception as exc:  # noqa: BLE001
         raise ScrapeError(f"{url}: {last_error}; HTTP fallback: {exc}") from exc
 
@@ -151,7 +172,133 @@ def cache_name_for_file(file_name: str, fallback: str) -> str:
     return f"{stem}.html"
 
 
+def telegram_article_url(href: str, base_url: str) -> str | None:
+    """Абсолютный URL статьи ``/api/...`` без якоря или ``None`` для прочих ссылок."""
+    if not href or href.startswith(("#", "javascript:", "mailto:")):
+        return None
+    absolute = urljoin(base_url, href).split("#", 1)[0].split("?", 1)[0].rstrip("/")
+    parsed = urlparse(absolute)
+    if parsed.netloc != urlparse(base_url).netloc:
+        return None
+    if not parsed.path.startswith("/api/") or parsed.path == "/api/":
+        return None
+    return absolute
+
+
+def telegram_article_file(url: str) -> str:
+    """Имя файла кэша: путь после ``/api/`` с ``/`` → ``__`` (``bots/ai`` ≠ ``ai``)."""
+    path = urlparse(url).path
+    tail = path[len("/api/"):] if path.startswith("/api/") else path.strip("/")
+    return tail.replace("/", "__")
+
+
+def _heading_anchor(heading) -> str:
+    anchor = heading.find("a", class_="anchor")
+    if anchor is None:
+        return ""
+    return str(anchor.get("name") or anchor.get("id") or "")
+
+
+def _heading_text(heading) -> str:
+    clone = BeautifulSoup(str(heading), "html.parser")
+    for node in clone.select("a.anchor"):
+        node.decompose()
+    return normalize_text(clone.get_text(" ", strip=True))
+
+
+def _heading_article_link(heading, base_url: str) -> tuple[str, str] | None:
+    """Первая ссылка на статью ``/api/...`` в заголовке: ``(url, текст ссылки)``."""
+    for link in heading.find_all("a", href=True):
+        if "anchor" in (link.get("class") or []):
+            continue
+        url = telegram_article_url(link["href"], base_url)
+        if url:
+            return url, normalize_text(link.get_text(" ", strip=True))
+    return None
+
+
+def parse_telegram_index(html_bytes: bytes, cfg: SectionConfig) -> Section:
+    """Оглавление https://core.telegram.org/api.
+
+    Главы — ``h3`` после ``h3#telegram-api`` (блоки Bot API, TDLib и Gateway API
+    пропускаются). Статьи — ссылки ``/api/...`` в ``h4``. Если сам ``h3`` — ссылка
+    на статью, она становится первой статьёй главы. Ссылки вне ``/api/`` пропускаются.
+    """
+    soup = BeautifulSoup(html_bytes.decode("utf-8", "ignore"), "html.parser")
+    content = soup.select_one("div#dev_page_content")
+    if content is None:
+        raise ScrapeError(f"{cfg.slug}: не найден div#dev_page_content на странице раздела")
+
+    chapters: list[Chapter] = []
+    seen: set[str] = set()
+    started = False
+    current: Chapter | None = None
+
+    def add_article(chapter: Chapter, url: str, title: str) -> None:
+        if url in seen or not title:
+            return
+        seen.add(url)
+        chapter.articles.append(
+            ArticleRef(url=url, file=telegram_article_file(url), title=title)
+        )
+
+    for heading in content.find_all(["h2", "h3", "h4"]):
+        name = heading.name
+        if not started:
+            if name == "h3" and _heading_anchor(heading) == "telegram-api":
+                started = True
+            continue
+        if name == "h2":
+            break
+        if name == "h3":
+            title = _heading_text(heading)
+            current = Chapter(number=len(chapters) + 1, title=title)
+            chapters.append(current)
+            link = _heading_article_link(heading, cfg.url)
+            if link is not None:
+                add_article(current, link[0], link[1] or title)
+        elif current is not None:
+            link = _heading_article_link(heading, cfg.url)
+            if link is not None:
+                add_article(current, link[0], link[1] or _heading_text(heading))
+
+    # Нумерация глав должна быть сплошной после отбрасывания пустых.
+    chapters = [chapter for chapter in chapters if chapter.articles]
+    for number, chapter in enumerate(chapters, start=1):
+        chapter.number = number
+    if not chapters:
+        raise ScrapeError(f"{cfg.slug}: не удалось разобрать оглавление")
+
+    title = cfg.guide_title
+    if soup.title and soup.title.get_text(strip=True):
+        title = normalize_text(soup.title.get_text(" ", strip=True))
+    return Section(slug=cfg.slug, url=cfg.url, title=title, chapters=chapters)
+
+
+def find_telegram_orphans(section: Section, cfg: SectionConfig) -> list[str]:
+    """``/api/...`` ссылки из скачанных статей, которых нет в оглавлении."""
+    known = {article.url for chapter in section.chapters for article in chapter.articles}
+    orphans: set[str] = set()
+    for chapter in section.chapters:
+        for article in chapter.articles:
+            cache_file = HTML_CACHE_DIR / cfg.slug / cache_name_for_file(article.file, "page")
+            data = read_cached_html(cache_file)
+            if data is None:
+                continue
+            soup = BeautifulSoup(data.decode("utf-8", "ignore"), "html.parser")
+            content = soup.select_one("div#dev_page_content")
+            if content is None:
+                continue
+            for link in content.find_all("a", href=True):
+                url = telegram_article_url(link["href"], article.url)
+                if url and url not in known:
+                    orphans.add(url)
+    return sorted(orphans)
+
+
 def parse_index(html_bytes: bytes, cfg: SectionConfig) -> Section:
+    if cfg.vault.site == "telegram":
+        return parse_telegram_index(html_bytes, cfg)
     soup = BeautifulSoup(html_bytes.decode("utf-8", "ignore"), "html.parser")
     toc = soup.find("ol", class_="content")
     if toc is None:
@@ -208,7 +355,9 @@ def parse_index(html_bytes: bytes, cfg: SectionConfig) -> Section:
     return Section(slug=cfg.slug, url=cfg.url, title=section_title, chapters=chapters)
 
 
-def find_content(soup: BeautifulSoup):
+def find_content(soup: BeautifulSoup, site: str = "metanit"):
+    if site == "telegram":
+        return soup.select_one("div#dev_page_content")
     return soup.select_one("div.item.center")
 
 
@@ -223,17 +372,24 @@ def parse_date(text: str) -> str | None:
         return None
 
 
-def parse_article_meta(html_bytes: bytes, article_url: str) -> tuple[str | None, str | None, list[str]]:
+def parse_article_meta(
+    html_bytes: bytes, article_url: str, site: str = "metanit"
+) -> tuple[str | None, str | None, list[str]]:
     soup = BeautifulSoup(html_bytes.decode("utf-8", "ignore"), "html.parser")
-    content = find_content(soup)
+    content = find_content(soup, site)
     if content is None:
-        raise ScrapeError(f"{article_url}: нет div.item.center")
+        selector = "div#dev_page_content" if site == "telegram" else "div.item.center"
+        raise ScrapeError(f"{article_url}: нет {selector}")
 
-    heading = content.find("h2") or content.find("h1")
-    title = normalize_text(heading.get_text(" ", strip=True)) if heading else None
-
-    date_node = content.find("div", class_="date")
-    updated = parse_date(date_node.get_text(" ", strip=True)) if date_node else None
+    if site == "telegram":
+        # Название статьи берётся из оглавления; даты обновления на страницах нет.
+        title = None
+        updated = None
+    else:
+        heading = content.find("h2") or content.find("h1")
+        title = normalize_text(heading.get_text(" ", strip=True)) if heading else None
+        date_node = content.find("div", class_="date")
+        updated = parse_date(date_node.get_text(" ", strip=True)) if date_node else None
 
     images: list[str] = []
     seen: set[str] = set()
@@ -356,6 +512,9 @@ def apply_limit(chapters: Iterable[Chapter], limit: int | None) -> None:
 
 
 def section_is_complete(section: Section, cfg: SectionConfig) -> bool:
+    # Нулевые ожидания означают «число ещё не зафиксировано» — проверка пропускается.
+    if cfg.expected_chapters == 0 and cfg.expected_articles == 0:
+        return True
     return (
         len(section.chapters) == cfg.expected_chapters
         and section.article_count == cfg.expected_articles
@@ -389,17 +548,28 @@ def scrape(
     articles_ok = 0
     articles_failed = 0
 
+    orphans: dict[str, list[str]] = {}
+
     with sync_playwright() as playwright:
         browser = launch_browser(playwright)
-        context = make_context(browser)
-        page = context.new_page()
+        # Отдельный контекст на каждый сайт: у них разные Accept-Language.
+        contexts: dict[str, tuple[BrowserContext, Page]] = {}
+
+        def session_for(site: str) -> tuple[BrowserContext, Page]:
+            if site not in contexts:
+                site_context = make_context(browser, site)
+                contexts[site] = (site_context, site_context.new_page())
+            return contexts[site]
+
         try:
             for cfg in selected:
+                site = cfg.vault.site
+                context, page = session_for(site)
                 index_cache = HTML_CACHE_DIR / cfg.slug / "index.html"
                 index_bytes = None if force else read_cached_html(index_cache)
                 if index_bytes is None:
                     print(f"[{cfg.slug}] загрузка оглавления ...", flush=True)
-                    index_bytes = fetch_html(page, cfg.url)
+                    index_bytes = fetch_html(page, cfg.url, site)
                     write_cached_html(index_cache, index_bytes)
 
                 section = parse_index(index_bytes, cfg)
@@ -424,9 +594,11 @@ def scrape(
                         state = "cached" if html_bytes is not None else "fetch"
                         try:
                             if html_bytes is None:
-                                html_bytes = fetch_html(page, article.url)
+                                html_bytes = fetch_html(page, article.url, site)
                                 write_cached_html(cache_file, html_bytes)
-                            title, updated, images = parse_article_meta(html_bytes, article.url)
+                            title, updated, images = parse_article_meta(
+                                html_bytes, article.url, site
+                            )
                             if title and not article.title:
                                 article.title = title
                             article.updated = updated
@@ -474,6 +646,16 @@ def scrape(
                     f"{section.article_count} статей",
                     flush=True,
                 )
+                if site == "telegram":
+                    found = find_telegram_orphans(section, cfg)
+                    if found:
+                        orphans[cfg.slug] = found
+                        print(
+                            f"[{cfg.slug}] ссылки на /api/ вне оглавления ({len(found)}): "
+                            + ", ".join(Path(url).name for url in found[:10])
+                            + (" ..." if len(found) > 10 else ""),
+                            flush=True,
+                        )
         finally:
             browser.close()
 
@@ -505,6 +687,7 @@ def scrape(
         "images_ok": images_ok,
         "images_failed": images_failed,
         "failures": failures,
+        "orphans": orphans,
     }
     REPORT_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
