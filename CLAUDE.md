@@ -12,6 +12,8 @@ An offline mirror of metanit.com guides and the Telegram API documentation, publ
 
 Each vault is **generated output**. Never edit notes, MOCs, `_attachments/`, or `.obsidian/app.json` by hand — change the generator under `tools/metanit_tool/` and rebuild. The only hand-maintained code is in `tools/`; documentation, CLI output, and service text in generated notes (MOCs, navigation) are in Russian, so keep new user-facing strings Russian. The package and CLI keep their historical names (`metanit_tool`, `mirror_metanit.py`) although they now handle two sites.
 
+`README.md` is outdated: it still describes only the two metanit vaults ("14 руководств") and omits the Telegram vault from its counts and slug list. Trust `config.py` and `test_config.py` for the real totals, not the README.
+
 The enclosing `obsidian/` folder is also a separate, hand-maintained Obsidian library: `AscLocal.Core/`, `docs-ru/`, `Обучение .NET/`, `Содержание.base`, and the root `.obsidian/` belong to the user's notes, not to the mirror. Never delete, "clean", or regenerate anything there except the three vault folders listed above.
 
 ## Commands
