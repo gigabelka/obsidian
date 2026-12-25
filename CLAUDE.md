@@ -4,21 +4,27 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repository is
 
-An offline mirror of metanit.com guides and the Telegram API documentation, published as three Obsidian vaults:
+An offline mirror of metanit.com guides and the Telegram API documentation. Everything lives directly under `obsidian/` as **28 self-contained Obsidian vaults** (one guide per vault since the 2026-12-26 split; the old `CSharp and .NET/` and `Web Development/` aggregate vaults no longer exist):
 
-- `obsidian/CSharp and .NET/` — [C# и .NET](https://metanit.com/sharp/), 540 articles, 11 guides, 86 chapters.
-- `obsidian/Web Development/` — [Web](https://metanit.com/web/), 267 articles, 3 guides (JavaScript, TypeScript, React), 43 chapters.
+- `obsidian/00 - …` … `obsidian/12 - …` — 13 C#/.NET guides from [metanit.com/sharp](https://metanit.com/sharp/), 577 articles, 90 chapters (C# 14/.NET 10, C# 15/.NET 11, .NET, паттерны, сети, алгоритмы, собеседование, ASP.NET Core 10 и MVC, SignalR, gRPC, EF Core 10, «Вопросы»).
+- `obsidian/21 - …` … `obsidian/28 - …` — 8 web guides from [metanit.com/web](https://metanit.com/web/), 554 articles, 84 chapters (JavaScript, TypeScript, React, HTML5/CSS3, D3.js, Node.js, Vue 3, WebGL).
+- `obsidian/41 - …` … `obsidian/45 - …` — 5 SQL guides from [metanit.com/sql](https://metanit.com/sql/), 161 articles, 34 chapters (проектирование БД, MS SQL Server 2022, PostgreSQL, SQLite, MySQL).
+- `obsidian/AI and LLM/` — one LLM guide, 16 articles, 5 chapters.
 - `obsidian/Telegram API/` — [Telegram API](https://core.telegram.org/api), one guide, 124 articles in 14 chapters: the 115 `/api/*` articles from the index plus 9 more `/api/*` pages that are linked from articles but missing from the index (last chapter "Other articles not listed in the index", list in `TELEGRAM_EXTRA_ARTICLES`). The notes are in the original English; `/method/*`, `/constructor/*` and `/type/*` pages are **not** mirrored, so links to them stay external `https://core.telegram.org/...` links.
 
-Each vault is **generated output**. Never edit notes, MOCs, `_attachments/`, or `.obsidian/app.json` by hand — change the generator under `tools/metanit_tool/` and rebuild. The only hand-maintained code is in `tools/`; documentation, CLI output, and service text in generated notes (MOCs, navigation) are in Russian, so keep new user-facing strings Russian. The package and CLI keep their historical names (`metanit_tool`, `mirror_metanit.py`) although they now handle two sites.
+There is no root-level vault anymore: `obsidian/` contains only the 28 vault folders, no root `.obsidian/` and no shared `_attachments/`. Every vault owns its `_attachments/<guide_slug>/`, its `.obsidian/app.json`, and a root MOC named after its folder (`obsidian/41 - Проектирование реляционных баз данных/41 - Проектирование реляционных баз данных.md`).
 
-`README.md` is outdated: it still describes only the two metanit vaults ("14 руководств") and omits the Telegram vault from its counts and slug list. Trust `config.py` and `test_config.py` for the real totals, not the README.
+The notes in the 27 metanit vaults were **generated** by the tool under `tools/`, then rearranged by hand into per-guide vaults. Treat them as content: don't regenerate or "clean" them.
 
-The enclosing `obsidian/` folder is also a separate, hand-maintained Obsidian library: `AscLocal.Core/`, `docs-ru/`, `Обучение .NET/`, `Содержание.base`, and the root `.obsidian/` belong to the user's notes, not to the mirror. Never delete, "clean", or regenerate anything there except the three vault folders listed above.
+⚠️ The generator (`tools/metanit_tool/`) is **out of sync with this layout**: its `config.py` still targets the old aggregate vaults (`CSharp and .NET/`, `Web Development/`), knows only 15 sections and misses 12 of the 28 guides, and the scrape cache and `tools/.venv` are absent. Running `all`/`build` without syncing `config.py` first would recreate the old aggregate vaults next to the new per-guide ones. Do not run the pipeline against `obsidian/` until `VAULTS`/`SECTIONS` are rewritten to the per-guide layout. The package and CLI keep their historical names (`metanit_tool`, `mirror_metanit.py`) although they handle two sites.
+
+`README.md` is outdated: it still describes the old two-vault layout. The real totals are in the notes themselves.
 
 ## Commands
 
-A Python 3.13 virtualenv lives at `tools/.venv` (gitignored, dependencies already installed).
+⚠️ `tools/.venv` and the scrape cache under `tools/cache/` are **not present** in the working copy right now (both are gitignored). The commands below work only after recreating the venv and rescraping; see the ⚠️ note above about the layout mismatch first.
+
+A Python 3.13 virtualenv is expected at `tools/.venv` (gitignored).
 
 ```powershell
 # Full pipeline: download + build (5-10 min on first run, needs network)
@@ -47,7 +53,7 @@ Telegram only: `tools\.venv\Scripts\python.exe tools\mirror_metanit.py all --sec
 
 ### Vault root
 
-`REPO_ROOT` in [config.py](tools/metanit_tool/config.py) is `tools/..` and is used for `tools/` and the cache. The generated vaults are written under `VAULT_ROOT = REPO_ROOT / "obsidian"` — the Obsidian library folder — and `VaultConfig.path` is `VAULT_ROOT / folder`. So `build` and `verify` act on `obsidian/CSharp and .NET/`, `obsidian/Web Development/` and `obsidian/Telegram API/`, never at the repo root.
+`REPO_ROOT` in [config.py](tools/metanit_tool/config.py) is `tools/..` and is used for `tools/` and the cache. The generator writes under `VAULT_ROOT = REPO_ROOT / "obsidian"` and `VaultConfig.path` is `VAULT_ROOT / folder`. Because of the ⚠️ above, the folders `config.py` currently names (`CSharp and .NET/`, `Web Development/`) do **not** exist on disk — running `build` would recreate them. `obsidian/Telegram API/` is the only vault on disk that the generator can still rebuild faithfully, and even that only after a fresh scrape (cache is empty).
 
 If the vaults move, change `VAULT_ROOT`, not `REPO_ROOT`: changing `REPO_ROOT` would also relocate `tools/cache/` and the venv lookup. The two metanit vaults passed verify with 823 notes / 983 attachments and zero errors before the Telegram vault was added. The Telegram vault passes verify on its own: 126 notes / 24 attachments, zero errors (the metanit vaults were not rebuilt then, since their HTML cache was empty).
 
@@ -104,13 +110,16 @@ Reports are written under `tools/cache/`: `manifest.json`, `report.json` (scrape
 - Articles live in `div#dev_page_content`. The article title comes from the index, there is no update date. The converter (`_convert_telegram_article`) removes HTML comments and `a.anchor`, shifts heading levels so the smallest one becomes `##`, strips `<a>` tags inside `<pre>` (TL schemas link every type; fence language `tl`, or `language-*` if present), turns `#anchor` links into `[[#Heading|text]]` (or plain text when the heading is unknown or contains `# | ^ [ ] :`) and keeps links to `/method/`, `/constructor/`, `/type/` as absolute external links. None of the metanit-specific repairs (`<class=`, `<spn`, `div.question`, `div.dop`) apply.
 - The site answers plain HTTP with a Chrome UA; Playwright is still used for uniformity, with the plain `urllib` fallback. Every page also has a `/<path>.md` alternate (`<link rel="alternate" type="text/markdown">`), which is not used by the current pipeline.
 
-### Vault layout invariants
+### Vault layout invariants (actual, per-guide vaults)
 
-- Each vault has its own root MOC `00 - <vault folder>.md` (`obsidian/CSharp and .NET/00 - CSharp and .NET.md`, `obsidian/Web Development/00 - Web Development.md`, `obsidian/Telegram API/00 - Telegram API.md`); each guide has `<guide folder>/00 - Содержание.md`; notes live in numbered chapter folders as `NN.MM - Title.md`. The Telegram guide has `SectionConfig.folder == ""`: it sits directly in the vault root (`obsidian/Telegram API/00 - Содержание.md` and chapter folders `01 - Getting started/` … next to the root MOC). Use `guide_prefix`/`guide_moc_path` from [vault.py](tools/metanit_tool/vault.py) for guide paths, never `cfg.folder` directly. For such a guide `clean_vault` removes only the root-level `NN - ...` folders, its guide MOC and its `_attachments/<guide_slug>/`, so `.obsidian/` and foreign files survive.
-- Every vault has its own `_attachments/<guide_slug>/` and `.obsidian/app.json`; wikilinks and image embeds are vault-relative and never cross vaults. `obsidian_config` only writes `app.json` when it is absent, so user settings survive a rebuild.
-- Filenames are sanitized by `sanitize_filename`: `C#`/`c#`/`С#` → `CSharp`, `<`/`>` → parentheses, `?` → fullwidth `？`, `:` → ` -`, `#` → `№`, `/`/`\`/`|` → `-`, `*"[]^` and control chars removed, reserved names prefixed with `_`. Titles are truncated to 80 chars, image stems to 40, chapter folders to 60; paths must stay under 240. Duplicate note names in a chapter folder get ` (2)`, ` (3)`, … suffixes (case-insensitive).
-- All files are UTF-8 with LF and no BOM. `verify` rejects BOM, CRLF, non-UTF-8, missing frontmatter keys (`title`, `source`, `guide`, `chapter`, `order`), a `source` that doesn't match the manifest, bodies under 100 chars, NBSP in prose, raw `brush:`/`class="brush` markers or `&nbsp;`, unbalanced code fences, wikilinks/embeds pointing at nonexistent notes or attachments (in prose, not inside code), forbidden filename characters, trailing spaces/dots in path segments, invalid images, and paths over `MAX_PATH_LENGTH`. It also requires every article link in its guide MOC and every guide link in the root MOC, and the note count to equal articles + guide MOCs + root MOC.
-- Wikilinks use absolute vault paths without `.md` (`newLinkFormat: absolute`), with `|alias`. Navigation (`← prev · Содержание · next →`) is appended to every note by `vault.article_note`.
+Every vault in `obsidian/` follows the same layout, independent of the generator:
+
+- Vault root holds `<vault folder>.md` — a root MOC linking `00 - Содержание` (`obsidian/AI and LLM/00 - AI and LLM.md`, `obsidian/42 - Руководство по MS SQL Server 2022/42 - Руководство по MS SQL Server 2022.md`) — and `00 - Содержание.md`, the guide's table of contents (frontmatter `title: "Содержание — <guide>"`, `source: <guide URL>`; `###` headings are chapters, `- [[…]]` list items are articles).
+- Notes live in numbered chapter folders as `NN - Chapter/NN.MM - Title.md` with frontmatter `title`, `source`, `guide`, `chapter`, `order`, `tags` (root tag `metanit`, section tag like `metanit/tutorial`, plus the guide tag), and a trailing `**Навигация:**` line (`← prev · Содержание · next →`).
+- Each vault owns `_attachments/<guide_slug>/` (images, referenced as `![[_attachments/<slug>/…]]` — paths are vault-relative) and `.obsidian/app.json` (`newLinkFormat: absolute`, `useMarkdownLinks: false`, `attachmentFolderPath: "_attachments"`). `obsidian_config` in [vault.py](tools/metanit_tool/vault.py) writes the same file for generator-built vaults, only when absent.
+- Wikilinks are vault-relative without `.md`, with `|alias`, and **never cross vaults**: the 14 former cross-vault references were replaced with external links to the original page's `source` URL during the split. The one known broken embed is `_attachments/tutorial/45737aa547-1.18.2.png` in `obsidian/01 - Руководство по CSharp 15 и .NET 11/` — the file was never downloaded; everything else resolves.
+- Notes keep their mixed line endings from generation (947 files CRLF, the rest LF): when editing links programmatically, rewrite files byte-preserving (decode UTF-8, patch spans, write back), don't normalize newlines. All files are UTF-8 without BOM.
+- The generator-side invariants below describe what `verify` would enforce for a vault it rebuilds; they do not currently hold for the hand-split vaults (filenames differ, e.g. «Вопросы по языку С#…» guide uses `С#` in titles). Filenames are still sanitized per `sanitize_filename` in [vault.py](tools/metanit_tool/vault.py): `C#`→`CSharp`, `<`/`>`→parentheses, `?`→fullwidth `？`, `:`→` -`, `#`→`№`, `/`/`\`/`|`→`-`, `*"[]^` and control chars removed.
 
 ### Site access notes
 
